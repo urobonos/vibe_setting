@@ -17,6 +17,7 @@ worktree (wip/*) 에서 작업 완료 후 신규 feature 분기 생성 + worktre
 git checkout {source-branch}
 git checkout -b feature/{source}_{slug}
 git merge --ff-only wip/{sid}-{slug}
+[ -L ~/.claude/worktrees/{sid}-{slug}/vendor ] && cmd //c rmdir "$(cygpath -w ~/.claude/worktrees/{sid}-{slug}/vendor)"   # vendor 가 정션이면 링크만 먼저 끊는다 — remove 가 따라가 원본을 지운다 (ISS-285)
 git worktree remove ~/.claude/worktrees/{sid}-{slug}
 git branch -D wip/{sid}-{slug}
 ```
@@ -29,6 +30,7 @@ git branch -D wip/{sid}-{slug}
 # feature/{source}_{slug} 체크아웃·생성 직후 상태 유지 (source 가 master/main 이면 애초에 정착 금지).
 BASE=$(git merge-base feature/{source}_{slug} wip/{sid}-{slug})   # wip 분기점 (공통 조상)
 git cherry-pick ${BASE}..wip/{sid}-{slug}                          # tip 만 집지 말 것 — base..wip 미반영 커밋 범위 전체
+[ -L ~/.claude/worktrees/{sid}-{slug}/vendor ] && cmd //c rmdir "$(cygpath -w ~/.claude/worktrees/{sid}-{slug}/vendor)"   # vendor 가 정션이면 링크만 먼저 끊는다 — remove 가 따라가 원본을 지운다 (ISS-285)
 git worktree remove ~/.claude/worktrees/{sid}-{slug}
 git branch -D wip/{sid}-{slug}
 ```

@@ -18,6 +18,7 @@ description: worktree(wip) 작업 → 기존 feature 분기 ff-only 머지·정�
 # FEATURE = feature/{이름} — master/main 이면 정착 절대 금지 (branch-enforce §1.5 차단, PR 절차로 대체)
 git checkout feature/{이름}
 git merge --ff-only wip/{sid}-{slug}
+[ -L ~/.claude/worktrees/{sid}-{slug}/vendor ] && cmd //c rmdir "$(cygpath -w ~/.claude/worktrees/{sid}-{slug}/vendor)"   # vendor 가 정션이면 링크만 먼저 끊는다 — remove 가 따라가 원본을 지운다 (ISS-285)
 git worktree remove ~/.claude/worktrees/{sid}-{slug}
 git branch -D wip/{sid}-{slug}
 ```
@@ -35,6 +36,7 @@ git rev-list --merges ${BASE}..wip/{sid}-{slug}          # 머지 커밋 목록 
 
 # 위 출력이 비어 있을 때만 아래 진행
 git cherry-pick ${BASE}..wip/{sid}-{slug}                 # tip 만 집지 말 것 — base..wip 미반영 커밋 범위 전체
+[ -L ~/.claude/worktrees/{sid}-{slug}/vendor ] && cmd //c rmdir "$(cygpath -w ~/.claude/worktrees/{sid}-{slug}/vendor)"   # vendor 가 정션이면 링크만 먼저 끊는다 — remove 가 따라가 원본을 지운다 (ISS-285)
 git worktree remove ~/.claude/worktrees/{sid}-{slug}
 git branch -D wip/{sid}-{slug}
 ```
@@ -57,6 +59,7 @@ git branch -D wip/{sid}-{slug}
 git checkout feature/{이름}
 git merge --squash wip/{sid8}-{slug}
 git commit -m "type(scope): 제목"
+[ -L ~/.claude/worktrees/{sid8}-{slug}/vendor ] && cmd //c rmdir "$(cygpath -w ~/.claude/worktrees/{sid8}-{slug}/vendor)"   # vendor 가 정션이면 링크만 먼저 끊는다 (ISS-285)
 git worktree remove ~/.claude/worktrees/{sid8}-{slug}
 git branch -D wip/{sid8}-{slug}
 ```
