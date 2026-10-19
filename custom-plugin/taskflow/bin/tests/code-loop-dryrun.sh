@@ -357,6 +357,15 @@ reset; rc=$(runit T_RC="$RC_CLEAN" T_RD="$RC_CLEAN" T_DEVNOTE='DEFERRED:\n- [Low
 check "Low DEFERRED — 셸 합본" 1 "$(grep -c '셸 합본 (CLEAN)' "$TMP/out.txt")"
 reset; rc=$(runit T_RC='VERDICT: CLEAN\n- [Medium] a.php:1 — x → y\n' T_RD="$RC_CLEAN" T_ADV=UPHELD)
 check "CLEAN 인데 Medium — LLM 합본으로" 1 "$(llm_merge 01)"
+PRIOR_OK='PRIOR:\n- [RESOLVED] a.php:3 (원 등급 High) — 없어졌다 | 근거: 실행\n- [RESOLVED] a.php:5 (원 등급 Medium) — 없어졌다 | 근거: 실행\n'
+reset; rc=$(runit T_RC="${RC_CLEAN}${PRIOR_OK}" T_RD="$RC_CLEAN" T_ADV=UPHELD)
+check "CLEAN + RESOLVED 줄 — 셸 합본 (CLEAN)" 1 "$(grep -c 'merge-01\] 셸 합본 (CLEAN)' "$TMP/out.txt")"
+check "CLEAN + RESOLVED 줄 — LLM 합본 미호출" 0 "$(llm_merge 01)"
+reset; rc=$(runit CODE_LOOP_DEV_CAP=1 T_RC="${RD_MED}${PRIOR_OK}" T_RD="$RC_CLEAN")
+check "FINDINGS + RESOLVED 줄 — 건수에 안 넣는다" 1 "$(grep -c 'VERDICT: FINDINGS C=0 H=0 M=1' "$(d)/rev-01.md")"
+check "FINDINGS + RESOLVED 줄 — 합본에 안 싣는다" 0 "$(grep -c 'RESOLVED' "$(d)/rev-01.md")"
+reset; rc=$(runit T_RC="VERDICT: FINDINGS\n${PRIOR_OK}" T_RD="$RC_CLEAN" T_ADV=UPHELD)
+check "FINDINGS 인데 RESOLVED 줄만 — LLM 합본으로" 1 "$(llm_merge 01)"
 reset; rc=$(runit T_RC='VERDICT: FINDINGS\n지적은 본문에 산문으로\n' T_RD="$RC_CLEAN" T_ADV=UPHELD)
 check "FINDINGS 인데 지적 줄 없음 — LLM 합본으로" 1 "$(llm_merge 01)"
 

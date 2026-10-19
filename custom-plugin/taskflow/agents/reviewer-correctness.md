@@ -38,7 +38,7 @@ ROUND {N-1}: - [등급] {file:line} — {지적} → 처리: FIXED | REBUTTED-AC
 
 | 처리 | 이번 라운드 행동 |
 |------|------|
-| `FIXED` | 그 결함이 **실제로 없어졌는지만** 본다. 없앴으면 재지적 금지 |
+| `FIXED` | 그 결함이 **실제로 없어졌는지만** 본다. 없앴으면 재지적 금지 — 확인 결과는 `PRIOR:` 에 `[RESOLVED]` 로 쓴다(§"반환 양식"). 덜 없앴으면 원 등급으로 `FINDINGS:` 에 다시 낸다 |
 | `REBUTTED-ACCEPTED` | 닫힌 판정이다. 같은 축으로 다시 내지 않는다 |
 | `DEFERRED` | 재지적하지 않는다 |
 
@@ -97,9 +97,13 @@ VERDICT: CLEAN | FINDINGS
 BLOCKERS: {Critical + High 건수}
 FINDINGS:
 - [Critical|High|Medium|Low] {file:line} — {무엇이 왜 틀렸는지} → {어떻게 고쳐야 하는지} | 근거: {실행|정적}
+PRIOR:
+- [RESOLVED] {이전 지적 (원 등급)} — {없어진 근거} | 근거: {실행|정적}
 ```
 
-지적 0건이면 `VERDICT: CLEAN` + `BLOCKERS: 0` + `FINDINGS: 없음`.
+지적 0건이면 `VERDICT: CLEAN` + `BLOCKERS: 0` + `FINDINGS: 없음`. `PRIOR:` 는 이전 라운드 이력(adversary 재현 포함)이 있을 때만 쓴다.
+
+**이전 라운드 확인 줄에는 등급 태그를 달지 않는다.** 셸 합본은 문서 전체에서 줄 머리의 `[Critical|High|Medium|Low]` 를 지적으로 센다(`code-loop.sh` `merge_reviews_shell`). 확인 줄에 등급을 달면 이미 없어진 지적이 건수에 들어가 개발자에게 다시 넘어가고, `CLEAN` 반환이면 합본이 LLM 으로 밀린다. `[RESOLVED]` 줄은 지적이 아니라서 `VERDICT`·`BLOCKERS` 에 넣지 않는다 — 확인 줄만 있으면 `VERDICT: CLEAN` 이다. 일부만 없어졌거나 다른 형태로 남았으면 `[RESOLVED]` 가 아니라 원 등급 지적이다.
 
 **`BLOCKERS` 는 카운트일 뿐 종료 조건이 아니다.** 종료 판정은 본체가 한다 (`review-contract.md` §"루프 종료 조건" — `Critical`·`High`·`Medium` 이 모두 0).
 
