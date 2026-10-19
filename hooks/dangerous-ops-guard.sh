@@ -14,7 +14,7 @@ block_exit() {
 #
 # 1단계: 파괴적 Bash 명령 물리적 차단 (exit 2)
 #   - rm -rf/-r/-f, git push --force, reset --hard, clean -f, branch -D, checkout/restore .
-#   - DROP/TRUNCATE, kill -9/pkill/killall, chmod 777, chown, Co-Authored-By
+#   - DROP/TRUNCATE, kill -9/pkill/killall, chmod 777, chown, Co-Authored-By·Claude-Session trailer
 # 2단계: Checkpoint 경고 (exit 0, stdout 주입)
 #   - DB 마이그레이션 파일 생성/수정 (Write/Edit)
 #   - 프로덕션 SSM 명령 (Bash)
@@ -184,13 +184,15 @@ if [[ "$COMMAND" =~ ^[[:space:]]*chown[[:space:]] ]]; then
   block_exit "chown" "[BLOCKED] chown 차단 — 파일 소유권 변경은 사용자 승인 후 수동 실행하세요."
 fi
 
-# 6. Co-Authored-By trailer 차단 (라인 시작 + 콜론 형식만 매칭, 본문 단어 언급은 허용)
-# CLAUDE.md §4 "공동 작성자 trailer 라인 금지" SSOT 룰. trailer 형식(예: "Co-Authored-By: Claude...")만 차단.
+# 6. Co-Authored-By·Claude-Session trailer 차단 (라인 시작 + 콜론 형식만 매칭, 본문 단어 언급은 허용)
+# CLAUDE.md §4.1 "Co-Authored-By·Claude-Session 라인 금지" SSOT 룰. trailer 형식(예: "Co-Authored-By: Claude...")만 차단.
+# Claude-Session 은 하니스 attribution 지시가 매 세션 주입하므로 prior 가 아니라 지시로 들어온다 — 같은 경로로 막는다.
 # 본문에 "Co-Authored-By 단일화" 같이 설명용 단어 사용은 통과시킨다 (형식이 아닌 단어 언급까지 막으면 false positive 가 된다).
 # bash =~ 의 ^ 는 문자열 전체 시작에만 걸려 heredoc·여러 줄 -m 의 trailer 를 놓친다 → 줄 단위 grep.
 # 별도 -m 인자·--trailer 로 넣는 trailer 도 같은 결과라 함께 잡는다.
-if printf '%s\n' "$LOWER_CMD" | grep -qE "(^|-m[[:space:]]+[\"']?|--trailer[=[:space:]]+[\"']?)[[:space:]]*co-authored-by:"; then
-  block_exit "co-authored-by" "[BLOCKED] Co-Authored-By trailer 차단 — 커밋 메시지 끝의 Co-Authored-By: 형식 trailer 라인은 사용하지 마세요. (본문 내 단어 언급은 허용)"
+# bash 1차 추출(63행)은 JSON escape 를 풀지 않아 `\"` 없는 heredoc(-F- <<'EOF')의 개행이 리터럴 \n 으로 남는다 → 여기서 개행으로 편다.
+if printf '%s\n' "${LOWER_CMD//\\n/$'\n'}" | grep -qE "(^|-m[[:space:]]+[\"']?|--trailer[=[:space:]]+[\"']?)[[:space:]]*(co-authored-by|claude-session):"; then
+  block_exit "attribution-trailer" "[BLOCKED] attribution trailer 차단 — 커밋 메시지의 Co-Authored-By: / Claude-Session: 형식 trailer 라인은 사용하지 마세요. 하니스 attribution 지시보다 CLAUDE.md §4.1 이 우선합니다. (본문 내 단어 언급은 허용)"
 fi
 
 # ===== Checkpoint 경고 (exit 0) =====

@@ -1706,6 +1706,34 @@ if [ -z "$J29_LEFT" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fail_lines+
 git -C "$J29_REPO" worktree remove --force "$J29_LIVE" 2>/dev/null
 
 # ═══════════════════════════════════════════════════════════════════
+# K. dangerous-ops-guard §6 — attribution trailer(Co-Authored-By·Claude-Session) 차단 / 본문 언급 통과
+#    Claude-Session 은 하니스 attribution 지시가 매 세션 주입한다 — 형식 trailer 만 막고 단어 언급은 통과해야 한다.
+# ═══════════════════════════════════════════════════════════════════
+printf '\n=== K. dangerous-ops-guard (attribution trailer) ===\n'
+bash_payload "git commit -F- <<'EOF'
+fix(x): 제목
+
+Co-Authored-By: Claude Opus <noreply@anthropic.com>
+EOF" "$TMP/repo_feature"
+run_hook dangerous-ops-guard.sh normal "$TMP/repo_feature"; check "[K-1] heredoc Co-Authored-By trailer" 2 $?
+bash_payload "git commit -F- <<'EOF'
+fix(x): 제목
+
+Claude-Session: https://claude.ai/code/session_x
+EOF" "$TMP/repo_feature"
+run_hook dangerous-ops-guard.sh normal "$TMP/repo_feature"; check "[K-2] heredoc Claude-Session trailer" 2 $?
+bash_payload "git commit -m \"fix(x): 제목\" -m \"Claude-Session: https://claude.ai/code/session_x\"" "$TMP/repo_feature"
+run_hook dangerous-ops-guard.sh normal "$TMP/repo_feature"; check "[K-3] 별도 -m Claude-Session trailer" 2 $?
+bash_payload "git commit -m \"fix(x): 제목\" --trailer \"Claude-Session: x\"" "$TMP/repo_feature"
+run_hook dangerous-ops-guard.sh normal "$TMP/repo_feature"; check "[K-4] --trailer Claude-Session" 2 $?
+bash_payload "git commit -F- <<'EOF'
+fix(hooks): Claude-Session 트레일러 차단
+
+이력에서 Claude-Session 줄을 지우고 Co-Authored-By 와 같은 경로로 막는다.
+EOF" "$TMP/repo_feature"
+run_hook dangerous-ops-guard.sh normal "$TMP/repo_feature"; check "[K-5] 본문 단어 언급은 통과" 0 $?
+
+# ═══════════════════════════════════════════════════════════════════
 printf '\n────────────────────────────────────────\n'
 if [ ${#fail_lines[@]} -gt 0 ]; then
   printf 'FAIL 상세:\n'

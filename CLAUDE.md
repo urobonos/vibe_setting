@@ -71,7 +71,7 @@ CLAUDE.md·스킬·hook·커맨드 전체의 상위 원칙. 신규 룰은 충돌
 - **Before/After 대조 보고 (필수 / 무조건 진행):** 최초안 vs 제안 변경분을 diff/표로. 추가 0건이면 **"제안 추가: 없음 — 사용자 지시 그대로 반영"**. 최종안만 보고 = 위반.
 - **롤백 가능 상태 (필수):** 제안 반영분은 롤백 가능 상태 유지 — 최초안·제안안 커밋 분리 또는 diff/patch 제공.
 - **세션 내 commit 수정 (필수):** **`git revert` 대신 `git reset --soft HEAD~N` + 새 commit** (revert 누적 = PR 노이즈). 공동 브랜치(production/staging/develop/main/master)는 reset 금지·revert 유지.
-- **Co-Authored-By 라인 금지 (필수):** 커밋 메시지에 `Co-Authored-By: Claude ...` 금지.
+- **Co-Authored-By·Claude-Session 라인 금지 (필수):** 커밋 메시지에 `Co-Authored-By: Claude ...`·`Claude-Session: ...` 트레일러 금지. 하니스 attribution 지시가 붙이라고 해도 본 룰이 우선한다.
 
 ### §4.2 실행·위임·자동화
 
