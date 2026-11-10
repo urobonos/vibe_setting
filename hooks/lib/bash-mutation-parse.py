@@ -1,0 +1,435 @@
+"""worktree-enforce.sh Bash 모드 판정 — 명령에서 파일 쓰기(MUT 명령 · 쓰기 리다이렉트)와 그 대상을 뽑는다.
+
+입력: PreToolUse payload(JSON)를 stdin 으로 받는다.
+출력: 1행 = '1'/'0'(mutation 여부), 2행~ = 대상 경로(미해석이 있으면 '__UNRESOLVED__').
+파싱 실패 · 예외 = '1' + '__UNRESOLVED__' — 호출부가 cwd 기준으로 막는다(fail-closed).
+
+판정은 두 단계다.
+1. flatten() — shlex 가 모르는 bash 문법을 먼저 푼다. 명령으로 실행되는 글자는 그대로 두고, 데이터인 글자만 가린다.
+   - 따옴표 안 · 데이터 heredoc 본문의 연산자 · 따옴표 · 역슬래시 글자는 사설 영역 문자로 가린다
+     → 리다이렉트 · 절 분리 · 따옴표 짝으로 읽히지 않는다(`grep ">"` · 본문의 `=>` · `it's`).
+   - 명령 치환 `$( )` · 백틱 · 프로세스 치환 `<( )` `>( )` 은 자리에 `$S` 를 두고 안쪽을 따로 펼쳐 절로 붙인다
+     → 따옴표 안에 있어도 안쪽 명령을 검사하고, 안쪽의 중첩 따옴표가 바깥 따옴표를 깨지 않는다.
+     `$S` 가 대상 자리에 남으면 호출부의 `$` 규칙이 미해석으로 막는다.
+   - heredoc 본문은 그 줄에 셸(bash · sh · zsh · dash · ksh, 명령 자리의 source · . · eval)이 있으면 명령으로 펼친다.
+     치환을 셸이 다시 읽는 줄(bash -c "$(cat <<EOF …)" · eval)이면 치환 안의 heredoc 본문도 명령이다.
+     아니면 데이터다 — 본문은 검사하지 않는다(cat > x.sh <<EOF 로 스크립트를 쓰는 본문의 rm · cp · > 는 실행이 아니다).
+     구분자에 따옴표가 없으면 명령 치환은 실행되므로 그 안쪽만 절로 뽑는다.
+   - `(( ))` 산술 명령은 안쪽을 따로 펼친다 — 안의 `<<`(비트 이동)를 heredoc 으로 읽어 뒤 줄을 본문으로 삼키지 않는다.
+   - 주석(단어 첫 글자 `#`)은 줄 끝까지 지운다. shlex 주석 처리는 줄바꿈을 절 구분으로 바꾼 뒤라 뒤 명령 전체를 삼키고,
+     단어 가운데 `#` 도 주석으로 읽는다 — 그래서 shlex 주석은 끈다.
+2. shlex 토큰화 → 명령 자리의 MUT 명령 · 쓰기 리다이렉트 대상을 모은다.
+   - 연산자(| || && ; & ( ) |&) 뒤 · 줄 머리 = 명령 자리. env-prefix(VAR=val)는 건너뛴다.
+   - wrapper {sudo, xargs, command, exec, nohup, env} 뒤도 명령 자리다(xargs rm · command rm 은 잡고, command -v rm · which rm 은 통과).
+   - 쓰기 리다이렉트 대상이 /dev/ · fd(&) 면 무해, 실제 파일이면 대상이다. 입력 리다이렉트(< << <<<)의 피연산자는 읽는 쪽이라 대상이 아니다.
+   - git 은 MUT 가 아니다 — git show · log · diff 같은 읽기 명령은 쓰기 리다이렉트가 없으면 통과한다(git 은 branch-enforce 소관).
+
+잔여 누수(추적 안 함 — Claude 가 쓰지 않는 꼴 + 다층 방어): `>& file` · 옵션이 끼인 xargs(-0 · -I) rm · timeout ·
+  셸이 읽는 문자열 인자(bash -c '…' · eval '…') · 예약어 뒤 명령(do · then · else · if · while · { · ! · time 뒤의 rm —
+  예약어가 명령 자리를 먹는다) · cd 뒤 상대 경로(hook cwd 기준으로 푼다).
+잔여 오탐: cp · mv 의 원본 인자도 대상으로 센다.
+"""
+import json
+import re
+import shlex
+import sys
+
+MUT = {'rm', 'mv', 'cp', 'mkdir', 'touch', 'tee', 'dd', 'truncate'}
+OPS = {'|', '||', '&&', ';', '&', '(', ')', '|&'}   # |& = 결합 파이프(2>&1|), punctuation_chars 가 한 토큰으로 묶는다
+WRAP = {'sudo', 'xargs', 'command', 'exec', 'nohup', 'env'}   # 다음 토큰도 명령 자리
+REDIR = ('>', '>>', '&>', '&>>', '>|')       # 파일 쓰기 리다이렉트(>& 는 fd 모호라 뺀다)
+FDDUP = ('>&', '<&')                         # fd 복제(2>&1) — 대상도 fd
+INREDIR = ('<', '<<', '<<<')                 # 입력 리다이렉트 — 피연산자는 읽는 쪽이다
+SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'bash.exe', 'sh.exe'}
+SHELL_CMDS = {'source', '.', 'eval'}         # 인자로는 흔한 글자라 명령 자리일 때만 셸로 본다
+
+MASK_CHARS = '><|&;()\'"\\`'
+MASK = {c: chr(0xE000 + k) for k, c in enumerate(MASK_CHARS)}
+UNMASK = {v: c for c, v in MASK.items()}
+PLACE = '$S'
+
+
+class Unbalanced(ValueError):
+    pass
+
+
+def out(hit, targets, unres):
+    print('1' if hit else '0')
+    if unres:
+        print('__UNRESOLVED__')
+    for x in targets:
+        print(''.join(UNMASK.get(ch, ch) for ch in x))
+    sys.exit(0)
+
+
+def masked(text, newline=' '):
+    return ''.join(newline if ch == '\n' else MASK.get(ch, ch) for ch in text)
+
+
+def heredoc_word(s, j):
+    """s[j] 부터 heredoc 구분자 단어 — (구분자, 따옴표 여부, 끝 인덱스)."""
+    n = len(s)
+    while j < n and s[j] in ' \t':
+        j += 1
+    word, quoted = '', False
+    while j < n and s[j] not in ' \t\n;|&<>()':
+        ch = s[j]
+        if ch in '\'"':
+            e = s.find(ch, j + 1)
+            if e < 0:
+                raise Unbalanced
+            word += s[j + 1:e]
+            quoted = True
+            j = e + 1
+        elif ch == '\\' and j + 1 < n:
+            word += s[j + 1]
+            quoted = True
+            j += 2
+        else:
+            word += ch
+            j += 1
+    if not word:
+        raise Unbalanced
+    return word, quoted, j
+
+
+def take_body(s, i, delim, strip):
+    """s[i] 가 본문 첫 줄 머리 — (본문, 구분자 줄 다음 인덱스). 구분자가 없으면 끝까지가 본문이다(bash 와 같다)."""
+    n = len(s)
+    lines = []
+    while i < n:
+        e = s.find('\n', i)
+        ln = s[i:] if e < 0 else s[i:e]
+        i = n if e < 0 else e + 1
+        if (ln.lstrip('\t') if strip else ln) == delim:
+            break
+        lines.append(ln)
+    return '\n'.join(lines), i
+
+
+def skip_backtick(s, i):
+    n = len(s)
+    while i < n:
+        if s[i] == '\\':
+            i += 2
+            continue
+        if s[i] == '`':
+            return i + 1
+        i += 1
+    raise Unbalanced
+
+
+def skip_dquote(s, i):
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c == '\\':
+            i += 2
+            continue
+        if c == '"':
+            return i + 1
+        if c == '`':
+            i = skip_backtick(s, i + 1)
+            continue
+        if s.startswith('$(', i):
+            i = close_paren(s, i + 2) + 1
+            continue
+        i += 1
+    raise Unbalanced
+
+
+def close_paren(s, i):
+    """s[i] 가 여는 괄호 다음 — 짝 닫는 괄호의 인덱스. 따옴표 · 백틱 · 중첩 · heredoc 본문을 건너뛴다."""
+    n = len(s)
+    depth = 1
+    pending = []
+    while i < n:
+        c = s[i]
+        if c == '\\':
+            i += 2
+            continue
+        if c == "'":
+            e = s.find("'", i + 1)
+            if e < 0:
+                raise Unbalanced
+            i = e + 1
+            continue
+        if c == '"':
+            i = skip_dquote(s, i + 1)
+            continue
+        if c == '`':
+            i = skip_backtick(s, i + 1)
+            continue
+        if s.startswith('<<<', i):
+            i += 3
+            continue
+        if s.startswith('<<', i):
+            strip = s.startswith('<<-', i)
+            word, _, i = heredoc_word(s, i + (3 if strip else 2))
+            pending.append((word, strip))
+            continue
+        if c == '\n' and pending:
+            i += 1
+            for word, strip in pending:
+                _, i = take_body(s, i, word, strip)
+            pending = []
+            continue
+        if c == '(':
+            depth += 1
+        elif c == ')':
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise Unbalanced
+
+
+def expand(text, extra, esc, newline, shell):
+    """데이터 문맥(큰따옴표 안 · 따옴표 없는 구분자의 heredoc 본문) — 치환은 절로 뽑고 나머지 글자는 가린다.
+    esc = 역슬래시가 글자 그대로로 만드는 글자들. shell = 치환 결과를 셸이 다시 읽는가(bash -c "$(…)" · eval)."""
+    buf = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == '\\' and i + 1 < n and text[i + 1] == '\n':
+            i += 2
+            continue
+        if c == '\\' and i + 1 < n and text[i + 1] in esc:
+            buf.append(MASK.get(text[i + 1], text[i + 1]))
+            i += 2
+            continue
+        if c == '`':
+            j = skip_backtick(text, i + 1)
+            extra.append(flatten(re.sub(r'\\([`\\$])', r'\1', text[i + 1:j - 1]), shell))
+            buf.append(PLACE)
+            i = j
+            continue
+        if text.startswith('$((', i):
+            buf.append(PLACE)
+            i = close_paren(text, i + 2) + 1
+            continue
+        if text.startswith('$(', i):
+            j = close_paren(text, i + 2)
+            extra.append(flatten(text[i + 2:j], shell))
+            buf.append(PLACE)
+            i = j + 1
+            continue
+        buf.append(newline if c == '\n' else MASK.get(c, c))
+        i += 1
+    return ''.join(buf)
+
+
+def runs_shell(line):
+    """heredoc 을 연 줄에 셸이 있는가 — 있으면 본문은 명령이다. 판정 불가면 셸로 본다(본문을 검사하는 쪽)."""
+    try:
+        lx = shlex.shlex(line, posix=True, punctuation_chars=True)
+        lx.whitespace_split = True
+        lx.commenters = ''
+        toks = list(lx)
+    except ValueError:
+        return True
+    at_cmd = True
+    for t in toks:
+        base = t.replace('\\', '/').rsplit('/', 1)[-1]
+        if base in SHELLS:
+            return True
+        if t in OPS:
+            at_cmd = True
+            continue
+        if at_cmd:
+            if base in SHELL_CMDS:
+                return True
+            if re.match(r'^\w+=', t) or t in WRAP:
+                continue
+            at_cmd = False
+    return False
+
+
+def flatten(s, shell=False):
+    """명령 문맥 — 반환 문자열의 줄바꿈은 절 구분이다.
+    shell = 이 글자들의 출력을 셸이 다시 읽는가 — 그러면 안의 heredoc 본문도 모두 명령이다."""
+    parts = []
+    extra = []
+    pending = []
+    line_mark = 0
+    word_start = True
+    i, n = 0, len(s)
+
+    def sub_shell():
+        return shell or runs_shell(''.join(parts[line_mark:]))
+
+    while i < n:
+        c = s[i]
+        if c == '\\':
+            if i + 1 < n and s[i + 1] == '\n':
+                i += 2
+                continue
+            if i + 1 < n:
+                parts.append(MASK[s[i + 1]] if s[i + 1] in MASK else '\\' + s[i + 1])
+            i += 2
+            word_start = False
+            continue
+        if c == '#' and word_start:
+            e = s.find('\n', i)
+            i = n if e < 0 else e
+            continue
+        if c == "'":
+            e = s.find("'", i + 1)
+            if e < 0:
+                raise Unbalanced
+            parts.append("'" + masked(s[i + 1:e]) + "'")
+            i = e + 1
+            word_start = False
+            continue
+        if s.startswith("$'", i):
+            j = i + 2
+            while j < n and s[j] != "'":
+                j += 2 if s[j] == '\\' else 1
+            if j >= n:
+                raise Unbalanced
+            parts.append("'" + masked(s[i + 2:j]) + "'")
+            i = j + 1
+            word_start = False
+            continue
+        if c == '"' or s.startswith('$"', i):
+            k = i + (2 if c == '$' else 1)
+            j = skip_dquote(s, k)
+            parts.append('"' + expand(s[k:j - 1], extra, '$`"\\', ' ', sub_shell()) + '"')
+            i = j
+            word_start = False
+            continue
+        if c == '`':
+            j = skip_backtick(s, i + 1)
+            extra.append(flatten(re.sub(r'\\([`\\$])', r'\1', s[i + 1:j - 1]), sub_shell()))
+            parts.append(PLACE)
+            i = j
+            word_start = False
+            continue
+        if s.startswith('$((', i):
+            parts.append(PLACE)
+            i = close_paren(s, i + 2) + 1
+            word_start = False
+            continue
+        if s.startswith('((', i) and word_start:
+            j = close_paren(s, i + 1)
+            extra.append(flatten(s[i + 1:j], shell))   # (( )) 산술 명령 — 안의 << 는 heredoc 이 아니다
+            parts.append(PLACE)
+            i = j + 1
+            word_start = False
+            continue
+        if s.startswith('$(', i) or s.startswith('<(', i) or s.startswith('>(', i):
+            j = close_paren(s, i + 2)
+            extra.append(flatten(s[i + 2:j], sub_shell()))
+            parts.append(PLACE)
+            i = j + 1
+            word_start = False
+            continue
+        if s.startswith('<<<', i):
+            parts.append(' <<< ')
+            i += 3
+            word_start = True
+            continue
+        if s.startswith('<<', i):
+            strip = s.startswith('<<-', i)
+            word, quoted, i = heredoc_word(s, i + (3 if strip else 2))
+            pending.append((word, strip, quoted))
+            parts.append(' << ' + masked(word) + ' ')
+            word_start = True
+            continue
+        if c == '\n':
+            line = ''.join(parts[line_mark:])
+            parts.append('\n')
+            i += 1
+            if pending:
+                code = shell or runs_shell(line)
+                for word, strip, quoted in pending:
+                    body, i = take_body(s, i, word, strip)
+                    if code:
+                        parts.append(flatten(body, shell) + '\n')
+                    elif not quoted:
+                        expand(body, extra, '$`\\', '\n', shell)   # 데이터 본문 — 치환 안쪽만 절로 남는다
+                pending = []
+            line_mark = len(parts)
+            word_start = True
+            continue
+        parts.append(c)
+        word_start = c in ' \t;|&()<>'
+        i += 1
+    return ''.join(parts) + ''.join('\n' + x for x in extra)
+
+
+def main():
+    try:
+        cmd = (json.load(sys.stdin).get('tool_input') or {}).get('command') or ''
+        flat = flatten(cmd).replace('\n', ' ; ')
+        lx = shlex.shlex(flat, posix=True, punctuation_chars=True)
+        lx.whitespace_split = True
+        lx.commenters = ''
+        toks = list(lx)
+    except (ValueError, RecursionError):
+        out(True, [], True)
+    hit = False
+    at_cmd = True
+    cur_mut = False
+    need_tgt = False
+    unres = False
+    skip = False
+    targets = []
+    for i, t in enumerate(toks):
+        if skip:
+            skip = False
+            continue
+        if t.isdigit() and i + 1 < len(toks) and (toks[i + 1] in REDIR or toks[i + 1] in FDDUP):
+            continue                    # fd 지정자(2>/dev/null · 2>&1 의 '2')
+        if t in FDDUP or t in INREDIR:  # fd 복제 · 입력 리다이렉트 — 피연산자는 쓰기 대상이 아니다
+            if i + 1 < len(toks):
+                skip = True
+            continue
+        if t in REDIR:
+            tgt = toks[i + 1] if i + 1 < len(toks) else ''
+            if tgt.startswith('/dev/') or tgt.startswith('&'):
+                skip = True
+                continue
+            hit = True
+            if tgt:
+                targets.append(tgt)
+                skip = True
+            else:
+                unres = True            # 끝에 붙은 리다이렉트 — 대상 미상
+            continue
+        if t in OPS:
+            if need_tgt:
+                unres = True            # MUT 절이 대상 0개로 끝남(rm -f 만 등)
+            at_cmd = True
+            cur_mut = False
+            need_tgt = False
+            continue
+        if at_cmd:
+            if re.match(r'^\w+=', t):
+                continue
+            if t in MUT:
+                hit = True
+                if t == 'dd':
+                    unres = True        # of= 인자는 뽑지 않는다 — 보수적으로 막는다
+                    cur_mut = False
+                else:
+                    cur_mut = True
+                    need_tgt = True
+                at_cmd = False
+                continue
+            if t in WRAP:
+                continue
+            at_cmd = False
+            continue
+        if cur_mut:
+            if t == '--' or t.startswith('-'):
+                continue
+            targets.append(t)
+            need_tgt = False
+    if need_tgt:
+        unres = True
+    out(hit, targets, unres)
+
+
+if __name__ == '__main__':
+    main()

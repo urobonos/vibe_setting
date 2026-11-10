@@ -1734,6 +1734,86 @@ EOF" "$TMP/repo_feature"
 run_hook dangerous-ops-guard.sh normal "$TMP/repo_feature"; check "[K-5] 본문 단어 언급은 통과" 0 $?
 
 # ═══════════════════════════════════════════════════════════════════
+# L. worktree-enforce Bash 모드 — lib/bash-mutation-parse.py 판정
+#    따옴표 안 · 데이터 heredoc 본문의 연산자 글자는 쓰기가 아니다(오탐 통과) · 명령 치환 · 셸이 읽는 본문 · 주석 뒤 명령은
+#    그대로 막는다(대조). cwd 는 면제 경로가 아닌 git 저장소여야 판정이 돈다 — $TMP 는 TMPDIR 가 없으면
+#    /tmp/claude_* (면제)라 따로 만든다. 명령은 payload 로만 넣고 실행하지 않는다.
+# ═══════════════════════════════════════════════════════════════════
+printf '\n=== L. worktree-enforce (Bash 모드 파서) ===\n'
+L_DIR=$(mktemp -d 2>/dev/null)
+case "$L_DIR" in
+  ''|*/claude_*)
+    SKIP=$((SKIP+1)); skip_lines+=("[L] 면제 경로가 아닌 임시 디렉토리를 만들지 못함: '${L_DIR}'") ;;
+  *)
+    mkdir -p "$L_DIR/repo" && git -C "$L_DIR/repo" init -q 2>/dev/null
+    L_REPO="$L_DIR/repo"
+    l_case() {  # $1=라벨 $2=기대 exit $3=명령
+      bash_payload "$3" "$L_REPO"
+      run_hook worktree-enforce.sh normal "$L_REPO"; check "$1" "$2" $?
+    }
+    # 오탐 — 통과해야 한다
+    l_case "[L-1] 데이터 heredoc 본문의 => (면제 경로에 쓰기)" 0 "cat > /tmp/claude_x/a.php <<'EOF'
+<?php \$a = ['k' => 1];
+EOF"
+    l_case "[L-2] 데이터 heredoc 본문의 홑따옴표 하나" 0 "python - <<'EOF'
+# it's a comment
+print(1)
+EOF"
+    l_case "[L-3] \$( ) 안 중첩 따옴표 + 읽기 전용 git show" 0 "for r in a b; do echo \"x=\$(git show \$r:f | grep -cE \"^\\s*(yield|'[^']*'\\s*=>\\s*\\[)\")\"; done"
+    l_case "[L-4] 따옴표 안 > (grep \">\")" 0 'git log --format=x | grep ">" | head'
+    l_case "[L-5] 커밋 메시지 heredoc 을 \$( ) 로" 0 "git commit -m \"\$(cat <<'EOF'
+fix: it's done => ok
+EOF
+)\""
+    l_case "[L-6] tee 면제 경로 <<EOF — 입력 리다이렉트 피연산자는 대상이 아니다" 0 "tee /tmp/claude_x/f <<'EOF'
+body
+EOF"
+    l_case "[L-7] 스크립트를 쓰는 데이터 본문의 rm · > 는 실행이 아니다" 0 "cat > /tmp/claude_x/run.sh <<'EOF'
+#!/bin/bash
+rm src.txt
+echo x > src.txt
+EOF"
+    l_case "[L-8] 역슬래시 공백 면제 경로" 0 'touch /tmp/claude_x/my\ file'
+    l_case "[L-9] <( ) 읽기 비교" 0 'diff <(git show HEAD:a) <(git show HEAD~1:a)'
+    l_case "[L-10] git checkout 은 파일 쓰기 대상이 아니다(branch-enforce 소관)" 0 'git checkout -b x'
+    # 대조 — 그대로 막혀야 한다
+    l_case "[L-11] 레포 파일로 리다이렉트" 2 'git show HEAD:a > src.txt'
+    l_case "[L-12] heredoc 을 레포 파일로" 2 "cat > src.txt <<'EOF'
+x => 1
+EOF"
+    l_case "[L-13] bash 가 읽는 heredoc 본문의 리다이렉트" 2 "bash <<'EOF'
+echo x > src.txt
+EOF"
+    l_case "[L-14] heredoc 을 bash 로 파이프" 2 "cat <<'EOF' | bash
+rm src.txt
+EOF"
+    l_case "[L-15] bash -c \"\$(cat <<EOF)\" 본문의 리다이렉트" 2 "bash -c \"\$(cat <<'EOF'
+echo x > src.txt
+EOF
+)\""
+    l_case "[L-16] 큰따옴표 안 \$( ) 의 리다이렉트" 2 'echo "$(echo x > src.txt)"'
+    l_case "[L-17] 큰따옴표 안 백틱 rm" 2 'echo "`rm src.txt`"'
+    l_case "[L-18] 주석 줄 뒤 rm" 2 '# note
+rm src.txt'
+    l_case "[L-19] 단어 가운데 # 뒤 명령" 2 'git log --format=%H#%s; rm src.txt'
+    l_case "[L-20] python heredoc 뒤 rm" 2 "python - <<'EOF'
+# it's
+EOF
+rm src.txt"
+    l_case "[L-21] 따옴표 없는 구분자 본문의 \$( ) 는 실행된다" 2 "cat > /tmp/claude_x/a <<EOF
+\$(rm src.txt)
+EOF"
+    l_case "[L-22] (( << )) 뒤 리다이렉트" 2 '(( y = 1 << 2 ))
+echo x > src.txt'
+    l_case "[L-23] 짝 없는 따옴표 — 파싱 실패는 막는다" 2 'echo "abc'
+    l_case "[L-24] 줄 잇기 rm" 2 'rm \
+src.txt'
+    l_case "[L-25] 변수 경로 쓰기는 미해석으로 막는다" 2 'D=/tmp/x; echo x > $D/src.txt'
+    find "$L_DIR" -type f -delete 2>/dev/null; find "$L_DIR" -depth -type d -exec rmdir {} + 2>/dev/null
+    ;;
+esac
+
+# ═══════════════════════════════════════════════════════════════════
 printf '\n────────────────────────────────────────\n'
 if [ ${#fail_lines[@]} -gt 0 ]; then
   printf 'FAIL 상세:\n'

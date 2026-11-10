@@ -114,78 +114,19 @@ case "$TOOL_NAME" in
     ;;
   Bash)
     # 파일 시스템 mutation 만 검사 (git 명령은 branch-enforce 잔존 영역).
-    # raw glob → shlex 토큰화: 명령 텍스트(echo 문자열·주석) 내 '>'/'rm' false-positive 방지.
-    #   - operator(|/||/&&/;/&/()/|&) 뒤 토큰 = 명령 위치 → mutation 명령 감지 (단일 | 누수 방지, re.split 미사용)
-    #   - newline = 절 분리(';' 치환), env-prefix(VAR=val) skip, subshell '()' 도 명령 위치 복귀
-    #   - wrapper {sudo,xargs,command,exec,nohup,env} = 다음 토큰 command-position 유지 (xargs rm/command rm 차단, command -v rm/which rm 통과)
-    #   - redirect REDIR(>/>>/&>/&>>/>|) target 이 /dev·fd(&) 면 무해 skip, 실제 파일이면 차단 (결합형 &> 단일토큰화 대응, >& 는 fd 모호 제외)
-    #   - 잔여 누수(문서화, 추적 안 함): >& file·xargs -0/-I rm(옵션개재)·backtick·eval·timeout = Claude 미사용 형태 + 다층 방어(dangerous-ops-guard 등)
-    #   - 잔여 FP(문서화): grep ">" 따옴표 단독연산자 = posix shlex 따옴표 제거(재설계 외 해결불가, 마찰·비누수)
+    # 판정 = lib/bash-mutation-parse.py (SSOT — 규칙 · 잔여 누수는 그 파일 머리 docstring).
+    #   - bash 문법을 먼저 펼친 뒤 shlex 토큰화: 따옴표 안 · 데이터 heredoc 본문의 연산자 글자는 리다이렉트 · 절 분리가 아니다
+    #     (`grep ">"` · heredoc 본문 `=>` · 본문 `it's` 오탐). 명령 치환 · 백틱 · 셸이 읽는 heredoc 본문은 명령으로 검사한다.
+    #   - 명령 자리 MUT 명령 · 쓰기 redirect(>/>>/&>/&>>/>|) 대상 수집, /dev · fd(&) 대상은 무해 skip
+    #   - 읽기 전용 명령(git show · log · diff …)은 MUT 도 쓰기 redirect 도 없으면 통과 — git 허용 목록은 두지 않는다
     #   - python 실패 시 IS_MUTATION 빈값 != "0" → 보수적 차단 (false negative 회피)
     # mutation 대상 경로를 수집해 **전 대상이 면제 매칭일 때만 통과**.
-    #   - 미해석 토큰($VAR/명령치환/backtick)·`..` traversal·대상 미추출(dd·옵션만·trailing redirect)·파서 실패
+    #   - 미해석 토큰($VAR/명령치환 자리 $S)·`..` traversal·대상 미추출(dd·옵션만·trailing redirect)·파서 실패
     #     = __UNRESOLVED__ → pwd 기준 차단 (fail-closed 불변)
     #   - 출력 양식: 1행 = '1'/'0' (mutation 여부), 2행~ = 대상 경로 (또는 __UNRESOLVED__)
-    # command 추출도 이 파서 안에서 함께 처리한다 (JSON 파싱 실패 = 출력 공백 = 아래 IS_MUTATION != "0" → 차단, fail-closed 불변).
+    # command 추출도 그 파서 안에서 한다 (JSON 파싱 실패 · 파서 파일 부재 = 출력 공백 = 아래 IS_MUTATION != "0" → 차단, fail-closed 불변).
     # shellcheck disable=SC2086
-    PARSE=$(printf '%s' "$PAYLOAD" | $_WT_TO "${_WT_PY:-python3}" -c "
-import sys, shlex, re, json
-cmd = (json.load(sys.stdin).get('tool_input') or {}).get('command') or ''
-cmd = cmd.replace('\n', ' ; ')   # 따옴표 밖 newline = 절 분리 (따옴표 안은 shlex 보존)
-MUT = {'rm','mv','cp','mkdir','touch','tee','dd','truncate'}
-OPS = {'|','||','&&',';','&','(',')','|&'}   # |& = 결합 파이프(2>&1|), punctuation_chars 가 단일토큰화
-WRAP = {'sudo','xargs','command','exec','nohup','env'}   # 다음 토큰 command-position 유지
-REDIR = ('>', '>>', '&>', '&>>', '>|')       # 파일쓰기 redirect (결합형 &>/&>>/>| 포함, >& 는 fd 모호 제외)
-FDDUP = ('>&', '<&')                         # fd 복제(2>&1) — 대상도 fd, 통째 skip
-def out(h, ts, unres):
-    print('1' if h else '0')
-    if unres: print('__UNRESOLVED__')
-    for x in ts: print(x)
-    sys.exit(0)
-try:
-    lx = shlex.shlex(cmd, posix=True, punctuation_chars=True); lx.whitespace_split = True
-    toks = list(lx)
-except ValueError:
-    out(True, [], True)   # 파서 실패 = 보수적 차단
-hit = False; at_cmd = True; cur_mut = False; need_tgt = False; unres = False; skip = False
-targets = []
-for i, t in enumerate(toks):
-    if skip:
-        skip = False; continue
-    if t.isdigit() and i + 1 < len(toks) and (toks[i+1] in REDIR or toks[i+1] in FDDUP):
-        continue                    # fd 지정자(2>/dev/null·2>&1 의 '2') — redirect 앞 정수 = fd 번호, 경로 아님
-    if t in FDDUP:                  # fd 복제(>&) — 대상(fd 번호) 함께 skip, 파일쓰기 아님
-        if i + 1 < len(toks): skip = True
-        continue
-    if t in REDIR:
-        tgt = toks[i+1] if i + 1 < len(toks) else ''
-        if tgt.startswith('/dev/') or tgt.startswith('&'):
-            skip = True; continue
-        hit = True
-        if tgt: targets.append(tgt); skip = True
-        else: unres = True      # trailing redirect — 대상 미상
-        continue
-    if t in OPS:
-        if need_tgt: unres = True   # MUT 절이 대상 0개로 종료 (rm -f 만 등)
-        at_cmd = True; cur_mut = False; need_tgt = False; continue
-    if at_cmd:
-        if re.match(r'^\w+=', t):
-            continue
-        if t in MUT:
-            hit = True
-            if t == 'dd': unres = True; cur_mut = False   # of= 인자 미추출 = 보수적 차단
-            else: cur_mut = True; need_tgt = True
-            at_cmd = False; continue
-        if t in WRAP:
-            continue
-        at_cmd = False; continue
-    if cur_mut:
-        if t == '--' or t.startswith('-'):
-            continue
-        targets.append(t); need_tgt = False
-if need_tgt: unres = True
-out(hit, targets, unres)
-" 2>/dev/null)
+    PARSE=$(printf '%s' "$PAYLOAD" | $_WT_TO "${_WT_PY:-python3}" "$(dirname "${BASH_SOURCE[0]}")/lib/bash-mutation-parse.py" 2>/dev/null)
     IS_MUTATION=$(printf '%s\n' "$PARSE" | sed -n '1p')
     if [ "$IS_MUTATION" = "0" ]; then exit 0; fi
     TARGETS=$(printf '%s\n' "$PARSE" | sed -n '2,$p')
