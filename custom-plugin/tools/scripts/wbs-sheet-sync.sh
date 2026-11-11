@@ -9,8 +9,9 @@
 #     5. gsheet-push-summary.py 요약 xlsx    → 구글 시트 `요약` 탭 (변경 회차에만)
 #     6. issue-sheet-sync.py   이슈 md      → 구글 시트 `ISS` 원장 탭 (문서가 정본, 매 회차)
 #     7. gsheet-push-issue-summary.py 이슈 md → 구글 시트 `요약` 탭 하단 (5단계 아래에 이어 붙인다)
+#     8. mig-sheet-sync.py push MIG md       → 구글 시트 `MIG` 탭 (레포 docs/wbs/tools, 값 + 서식)
 #
-#   기본은 6·7단계(이슈)만 돈다. 1~5단계(간트)는 WBS_GANTT=1 일 때만.
+#   기본은 6~8단계(이슈·MIG)만 돈다. 1~5단계(간트)는 WBS_GANTT=1 일 때만.
 #
 #   로직은 전부 레포 쪽 스크립트에 있다. 본 파일은 순서·실패 분기·요약만 담당한다
 #   (로직을 여기 복제하면 SSOT 가 둘로 갈라진다).
@@ -179,6 +180,19 @@ if [ -f "$ISUM" ] && [ -f "$TOKEN" ]; then
   else
     printf '%s
 ' "$SOUT" | tail -1
+  fi
+fi
+
+# --- 8. MIG 문서 -> 구글 시트 `MIG` 탭 (문서가 정본, 서식 포함) ---
+# ISS 와 체계가 따로라(migration/README §0) 레포 쪽 스크립트를 부른다. 값·서식 로직은 거기 있다.
+# 스크립트·자격증명 없는 레포에서는 조용히 건너뛴다. 실패해도 앞 단계 산출물은 정상이다.
+MIGSYNC="$WBS/tools/mig-sheet-sync.py"
+if [ -f "$MIGSYNC" ] && [ -f "$TOKEN" ]; then
+  if ! MGOUT="$("$PY" "$MIGSYNC" push 2>&1)"; then
+    printf '%s\n' "$MGOUT" >&2
+    echo "[경고] MIG 탭 동기화 실패 — ISS 탭은 정상이다" >&2
+  else
+    printf '%s\n' "$MGOUT" | tail -2
   fi
 fi
 

@@ -262,8 +262,14 @@ dev_blocked() {
 # 모델이 "못 하겠다"고 말하고 끝난 경우에도 나오므로 성공 신호가 못 된다
 # $1 라벨 / $2 모델 / $3 허용 도구(비면 제한 없음) / $4 산출 파일 / $5 프롬프트
 run_step() {
-  local label="$1" model="${2%%:*}" tools="$3" out="$4" prompt="$5" rc try=0 limit log effort=()
+  local label="$1" model="${2%%:*}" tools="$3" out="$4" prompt="$5" rc try=0 limit log effort=() deny=()
   [ "$2" = "$model" ] || effort=(--effort "${2#*:}")
+  # --allowed-tools 는 자동 허용 목록이지 제한이 아니다 — 금지는 --disallowed-tools 로만 선다.
+  # Write 는 남긴다: 리뷰어·adversary 가 결과 파일을 Write 로 쓴다.
+  case ",$tools," in
+    ,,|*,Edit,*) ;;
+    *) deny=(--disallowed-tools Edit,NotebookEdit) ;;
+  esac
   limit=$(step_timeout_min "$label")
   while [ "$try" -lt 2 ]; do
     try=$((try + 1))
@@ -282,7 +288,7 @@ run_step() {
     if [ -n "$tools" ]; then
       printf '%s' "$prompt" | CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude_with_timeout "$limit" "$log" -p --model "$model" \
         "${effort[@]}" --strict-mcp-config --disable-slash-commands \
-        --allowed-tools "$tools" --permission-mode "$PERM"
+        --allowed-tools "$tools" "${deny[@]}" --permission-mode "$PERM"
     else
       printf '%s' "$prompt" | CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude_with_timeout "$limit" "$log" -p --model "$model" \
         "${effort[@]}" --strict-mcp-config --disable-slash-commands \
@@ -395,10 +401,9 @@ step_prompt() {
 
 # 정의 frontmatter 의 tools 줄 → --allowed-tools 인자 (콤마 구분, 공백 제거)
 #
-# **이게 없으면 "리뷰어는 코드를 고치지 않는다" 가 강제되지 않는다.** 정의의
-# 도구 목록은 Agent 도구로 spawn 할 때만 자동 적용되고, claude -p 로 띄우면
-# 아무 제한이 없다 — 리뷰어와 adversary 가 Edit/Write 를 쓸 수 있게 된다.
-# 짠 쪽과 본 쪽을 가르는 것이 이 루프의 값 전부이므로 여기가 비면 루프가 무의미해진다.
+# 정의의 도구 목록은 Agent 도구로 spawn 할 때만 자동 적용된다. claude -p 에서 이 인자는
+# 자동 허용 목록일 뿐 제한이 아니다 — 리뷰어가 Write 를 쓴 실측이 있다(FEAT-009-03 rev-03).
+# 리뷰어·adversary 의 코드 수정 금지는 run_step 의 --disallowed-tools 가 세운다.
 agent_tools() {
   awk '/^---$/{n++; next} n==1 && /^tools:/{
          sub(/^tools:[[:space:]]*/, ""); gsub(/[[:space:]]/, ""); print; exit }' "$1"
@@ -464,9 +469,30 @@ ${lines:-지적 없음}
 # (code-loop.md 는 "뺄 수 없다" 고 명시한다).
 #
 # $1 결과문서 디렉토리 / $2 라운드 번호(2자리) / $3 라운드 번호(정수) / $4 공통 프롬프트
+# $5 adv — adversary BROKEN 수정분 라운드 (무변경 리뷰 생략을 하지 않는다)
 review_round() {
-  local dir="$1" nn="$2" n="$3" common="$4"
+  local dir="$1" nn="$2" n="$3" common="$4" origin="${5:-}"
   [ -s "$dir/rev-$nn.md" ] && return 0
+
+  # 직전 라운드가 CLEAN 이고 이번 dev 가 worktree 를 한 줄도 바꾸지 않았으면 리뷰어 2인을 다시 부르지 않는다 —
+  # 같은 코드에 같은 판정이 나온다. 직전 CLEAN 뒤에 라운드가 열리는 건 셸 회귀 red 때뿐이라, 그 red 는
+  # 이번 라운드 regression_gate 가 다시 잡는다. 직전이 FINDINGS 면 무변경 반박을 판정해야 하므로 생략하지 않는다
+  if [ "$n" -gt 1 ] && [ "$origin" != adv ]; then
+    local pn psha csha
+    pn=$(printf '%02d' $((n - 1)))
+    psha=$(cat "$dir/wt-$pn.sha" 2>/dev/null); csha=$(cat "$dir/wt-$nn.sha" 2>/dev/null)
+    case "$(verdict_of "$dir/rev-$pn.md")" in
+      CLEAN*)
+        if [ -n "$psha" ] && [ "$psha" = "$csha" ]; then
+          { echo "# 라운드 $nn 리뷰 — 셸 재사용"; echo
+            echo "worktree 지문이 라운드 $pn 과 같고(wt-$pn.sha = wt-$nn.sha) 라운드 $pn 판정이 CLEAN 이다."
+            echo "같은 코드라 리뷰어를 다시 부르지 않았다. 근거 판정: $dir/rev-$pn.md"; echo
+            echo "VERDICT: CLEAN"; } > "$dir/rev-$nn.md"
+          echo "--- [rev-$nn] worktree 무변경·직전 CLEAN — 리뷰 생략 (rev-$pn 재사용)"
+          return 0
+        fi ;;
+    esac
+  fi
 
   local hist=""
   [ "$n" -gt 1 ] && hist="라운드 이력: $dir/rev-*.md — 이미 닫힌 판정을 다시 열지 않는다."
@@ -482,6 +508,7 @@ review_round() {
 너는 이 라운드의 콜드 리뷰어다. $dir/00-spec.md (대조 기준) 와 $dir/dev-$nn.md
 (이번 변경 + BASELINE) 를 읽고, worktree 의 diff 를 실제로 돌려 판정한다.
 셸 변이 검증 결과가 있으면 $dir/mut-$nn.md 도 읽는다 — GREEN 으로 남은 변이는 판별력 없는 테스트다.
+「판정 무효」 변이는 판별력 미검증이다 — 통과 근거로 세지 않는다.
 $scope_note
 $hist"
 
@@ -740,6 +767,8 @@ verify_baseline_counts() {
   root=$(worktree_of "$dir/00-spec.md")
   while IFS= read -r cmd; do
     [ -n "$cmd" ] || continue
+    # 명령 뒤 "  (주석)" 은 bash 에선 구문 오류라 떼도 의미가 같다 — 떼고 돌린다
+    cmd=$(printf '%s' "$cmd" | sed -E 's/[[:space:]]{2,}\(.*\)$//')
     claim=$(awk -v c="$cmd" '
       index($0, "$ " c) { found=1; next }
       found && /후[[:space:]]*[(:]/ { print; exit }
@@ -750,6 +779,16 @@ verify_baseline_counts() {
     esac
     claim_n=$(phpunit_counts "$claim")
     [ -n "$claim_n" ] || continue
+    # 자리표시는 재실행하지 않고 바로 불일치 — 셸이 글자 그대로 eval 하면 "매치 없음" 재보고만 반복된다
+    # (ISS-1155 R1). `…`·`...` 도 is_phpunit_cmd 거부로 조용히 통과하던 것을 여기로 모은다.
+    # 정규식 수량자 {2}·{1,3} 은 공백·비ASCII 가 없어 걸리지 않는다.
+    if printf '%s' "$cmd" | LC_ALL=C grep -qE '…|\.\.\.|\{[^}]*([[:space:]]|[^ -~])[^}]*\}|<[^>]*([[:space:]]|[^ -~])[^>]*>'; then
+      echo "!!! [dev-$nn] 기계검사 불일치 — BASELINE \`\$ \` 줄이 실행 가능한 명령이 아니다(자리표시)"
+      echo "    명령: $cmd"
+      echo "    셸은 이 줄을 글자 그대로 재실행한다. 명령 전문을 적는다(spec REGRESSION 과 같으면 그 줄을 복사)."
+      fail=1
+      continue
+    fi
     is_phpunit_cmd "$cmd" || continue
     if [ -n "$root" ]; then
       actual=$(cd "$root" 2>/dev/null && eval "$cmd" 2>&1)
@@ -774,6 +813,14 @@ verify_baseline_counts() {
 # 라운드를 태울 수 있다. 증거가 참인지는 리뷰어가 재실행해 판정한다 — 여기선 기준마다
 # 줄이 있고 안 했다고 자백하지 않았는지만 본다. CRITERIA: 줄이 없는 spec(구버전)은 건너뛴다.
 CRITERIA_UNDONE_RE='미실행|실행하지 (못|않)|실행 못|못 돌|돌리지 (못|않)|진행하지 (못|않)|미시도|시도하지 않|미확인|확인 못|못했|포기|넘어갔|빼먹|생략|TODO'
+# 자백 판정은 인용 밖 글자에만 한다 — 증거 줄이 단언 실패 메시지(「…찾지 못했다」)나 명령·출력
+# 조각을 인용하면 그 안의 「못했」 이 자백으로 오탐된다. 백틱·큰따옴표·「」『』“”‘’ 짝 안을 지운다.
+# ASCII 작은따옴표는 영숫자 바로 뒤가 아닐 때만 여는 따옴표로 본다 — 영문 축약(didn't)의 ' 가
+# 짝을 열어 뒤따르는 자백까지 지우지 않게 한다.
+# 「」 같은 멀티바이트 괄호는 UTF-8 로캘이어야 문자 단위로 잡힌다(기본 C 로캘이면 바이트 단위라 안 지워진다).
+criteria_unquoted() {
+  printf '%s' "$1" | LC_ALL=C.UTF-8 sed -E 's/`[^`]*`//g; s/"[^"]*"//g; s/「[^」]*」//g; s/『[^』]*』//g; s/“[^”]*”//g; s/‘[^’]*’//g'"; s/(^|[^A-Za-z0-9])'[^']*'/\\1/g"
+}
 verify_criteria() {
   local dir="$1" nn="$2" want i line fail=0 section
   want=$(sed -nE 's/^[[:space:]#>*]*CRITERIA:[[:space:]*]*([0-9]+)[[:space:]*]*$/\1/p' "$dir/00-spec.md" 2>/dev/null | tail -1)
@@ -787,7 +834,7 @@ verify_criteria() {
     if [ -z "$line" ]; then
       echo "!!! [dev-$nn] 성공 기준 $i/$want — CRITERIA 에 증거 줄 없음"
       fail=1
-    elif printf '%s' "$line" | grep -qE "$CRITERIA_UNDONE_RE"; then
+    elif criteria_unquoted "$line" | grep -qE "$CRITERIA_UNDONE_RE"; then
       echo "!!! [dev-$nn] 성공 기준 $i/$want — 실행하지 않았다고 적혀 있음"
       echo "    $line"
       fail=1
@@ -934,6 +981,7 @@ mutation_scratch_remove() {
 
 verify_mutations() {
   local dir="$1" nn="$2" want root lines count scratch report fail=0 line file from to cmd out rc before_sha kind verdict
+  local judged=0 invalid=0
   report="$dir/mut-$nn.md"
   want=$(sed -nE 's/^[[:space:]#>*]*MUTATIONS:[[:space:]*]*([0-9]+)[[:space:]*]*$/\1/p' "$dir/00-spec.md" 2>/dev/null | tail -1)
   lines=$(mutation_lines "$dir/00-spec.md" "$dir/dev-$nn.md")
@@ -947,6 +995,7 @@ verify_mutations() {
   root=$(worktree_of "$dir/00-spec.md")
   if [ -z "$root" ] || [ ! -d "$root" ]; then
     echo "!!! [dev-$nn] 변이 검증 불가 — WORKTREE 없음"
+    [ "${want:-0}" -gt 0 ] && fail=1
     return "$fail"
   fi
   scratch="$(mktemp -d)/code-loop-mut"
@@ -960,6 +1009,11 @@ verify_mutations() {
     { echo; echo '진단 (stderr · 경로 목록 차이):'; echo '```'; cat "$errlog"; echo '```'; } >> "$report"
     rm -f "$errlog"
     mutation_scratch_remove "$root" "$scratch"
+    echo "MUTATION_RESULT: judged=0 invalid=$count total=$count" >> "$report"
+    if [ "${want:-0}" -gt 0 ]; then
+      echo "!!! [dev-$nn] 스크래치 준비 실패로 변이를 판정하지 못했다 — 판별력 미검증. 진단: $report"
+      fail=1
+    fi
     return "$fail"
   fi
   rm -f "$errlog"
@@ -969,20 +1023,24 @@ verify_mutations() {
     kind=$(mutation_runner "$cmd")
     if [ -z "$kind" ] || [ -z "$from" ] || [ ! -f "$scratch/$file" ]; then
       echo "!!! [dev-$nn] MUTATION 줄 해석 불가 — $line" | tee -a "$report"
-      fail=1; continue
+      invalid=$((invalid + 1)); fail=1; continue
     fi
     if mutation_placeholder "$to"; then
       echo "!!! [dev-$nn] MUTATION 줄 해석 불가 — 변이 조각 '$to' 는 설명문이다. 삭제는 \`==>\` 뒤를 비운다 — $line" | tee -a "$report"
-      fail=1; continue
+      invalid=$((invalid + 1)); fail=1; continue
     fi
     before_sha=$(sha256sum "$root/$file" 2>/dev/null | cut -d' ' -f1)
     out=$(cd "$scratch" && eval "$cmd" 2>&1); rc=$?
     case "$(mutation_control_verdict "$kind" "$rc" "$out")" in
       red)
         echo "--- [mut-$nn] 대조군이 green 이 아니다 — 판정 무효: $cmd" | tee -a "$report"
+        printf '%s\n' "$out" | tail -5 | sed 's/^/    /' >> "$report"
+        invalid=$((invalid + 1))
         continue ;;
       vacuous)
         echo "--- [mut-$nn] 대조군 assertion 0(전건 skip·테스트 없음) — 실행 환경이 없어 판정 무효: $cmd" | tee -a "$report"
+        printf '%s\n' "$out" | tail -5 | sed 's/^/    /' >> "$report"
+        invalid=$((invalid + 1))
         continue ;;
     esac
     cp -p "$scratch/$file" "$scratch/$file.mutation-orig"
@@ -999,7 +1057,7 @@ import sys
 path, before_f, after_f = sys.argv[1:]
 before = open(before_f, encoding="utf-8", newline="").read()
 after = open(after_f, encoding="utf-8", newline="").read()
-text = open(path, encoding="utf-8").read()
+text = open(path, encoding="utf-8", newline="").read()
 n = text.count(before)
 if n == 0:
     sys.exit(1)
@@ -1015,24 +1073,27 @@ PY
         *)          echo "!!! [dev-$nn] 변이 원문 조각이 $file 에 없다 — $from" | tee -a "$report" ;;
       esac
       mv -f "$scratch/$file.mutation-orig" "$scratch/$file"
-      fail=1; continue
+      invalid=$((invalid + 1)); fail=1; continue
     elif [ "$mrc" != 0 ]; then
       echo "!!! [dev-$nn] MUTATION 줄 해석 불가 — 모호: 조각이 $file 안 여러 곳에 있다(유일한 한 줄로) — $from" | tee -a "$report"
       mv -f "$scratch/$file.mutation-orig" "$scratch/$file"
-      fail=1; continue
+      invalid=$((invalid + 1)); fail=1; continue
     fi
     out=$(cd "$scratch" && eval "$cmd" 2>&1); rc=$?
     mv -f "$scratch/$file.mutation-orig" "$scratch/$file"
     verdict=$(mutation_mutant_verdict "$kind" "$rc" "$out")
     if [ "$verdict" = red ]; then
       echo "- red ✓ $file: \`$from\` ==> \`$to\`" >> "$report"
+      judged=$((judged + 1))
     elif [ "$verdict" = crash ]; then
       # 실패 집계 없이 죽었다(Parse error·Fatal) — 테스트가 판별한 게 아니라 변이가 실행을 깼다
       echo "!!! [dev-$nn] 판정 무효(변이 후 실행 오류) — 실행 가능한 변이로 바꾼다: $file \`$from\` ==> \`$to\`" | tee -a "$report"
       printf '%s\n' "$out" | tail -3 | sed 's/^/    /' >> "$report"
+      invalid=$((invalid + 1))
       fail=1
     else
       echo "!!! [dev-$nn] 변이가 GREEN — 테스트가 이 변이를 판별하지 못한다: $file \`$from\` ==> \`$to\`" | tee -a "$report"
+      judged=$((judged + 1))
       fail=1
     fi
     if [ "$(sha256sum "$root/$file" 2>/dev/null | cut -d' ' -f1)" != "$before_sha" ]; then
@@ -1042,6 +1103,12 @@ PY
     fi
   done <<< "$lines"
   mutation_scratch_remove "$root" "$scratch"
+  echo "MUTATION_RESULT: judged=$judged invalid=$invalid total=$count" >> "$report"
+  # 대조군 무효는 dev 탓이 아닐 수 있어도 판별력이 검증되지 않은 것은 같다 — 통과시키지 않는다
+  if [ "$judged" -eq 0 ] || [ "$judged" -lt "${want:-0}" ]; then
+    echo "!!! [dev-$nn] 판정된 변이 ${judged}건(기준 ${want:-0}건 · 전체 ${count}건 · 무효 ${invalid}건) — 판별력 미검증. 대조군 출력: $report" | tee -a "$report"
+    fail=1
+  fi
   return "$fail"
 }
 
@@ -1084,11 +1151,15 @@ verify_gate() {
   local dir="$1" nn="$2" common="$3" try=0
   while :; do
     # 변이는 앞 단계와 독립으로 돈다 — 앞이 막히면 변이를 한 번도 안 보고 재보고 한도를 다 쓸 수
-    # 있다. 변이는 자체 대조군(무변이 green)이 있어 코드가 깨져 있으면 판정 무효로 끝나므로 앞
-    # 결과에 기대지 않아도 된다.
-    local mutation_rc=0 pre_ok=0
-    verify_criteria "$dir" "$nn" && verify_mechanical "$dir" "$nn" && verify_baseline_counts "$dir" "$nn" || pre_ok=1
-    verify_mutations "$dir" "$nn"; mutation_rc=$?
+    # 있다. 변이는 자체 대조군(무변이 green)이 판정 가능 여부를 스스로 가르므로 앞 결과에 기대지
+    # 않아도 된다.
+    local mutation_rc=0 pre_ok=0 pre_out mut_out mut_log
+    # !!! 줄은 재보고 프롬프트에 원문으로 싣는다 — "run.log 의 위 !!! 줄" 참조만으로는 dev 가 사유를 오독했다(ISS-1155)
+    pre_out=$(verify_criteria "$dir" "$nn" && verify_mechanical "$dir" "$nn" && verify_baseline_counts "$dir" "$nn") || pre_ok=1
+    [ -n "$pre_out" ] && printf '%s\n' "$pre_out"
+    mut_log=$(mktemp)
+    verify_mutations "$dir" "$nn" | tee "$mut_log"; mutation_rc=${PIPESTATUS[0]}
+    mut_out=$(grep -a '^!!!' "$mut_log"); rm -f "$mut_log"
     [ "$mutation_rc" -eq 2 ] && return 1
     [ "$pre_ok" -eq 0 ] && [ "$mutation_rc" -eq 0 ] && return 0
     if [ "$try" -ge "$VERIFY_RETRY_CAP" ]; then
@@ -1099,7 +1170,10 @@ verify_gate() {
     local fix_body="$common
 
 방금 반환한 $dir/dev-$nn.md 가 셸 재검증(CRITERIA → 기계검사 → BASELINE 순, 앞이 실패하면 뒤는
-안 돌았다. 변이는 이와 따로 매번 돈다)을 통과하지 못했다. 무엇이 걸렸는지는 run.log 의 위 !!! 줄에 있다. 실제 상태를 다시 확인해 같은 파일을 갱신 반환한다 —
+안 돌았다. 변이는 이와 따로 매번 돈다)을 통과하지 못했다. 걸린 내용(원문):
+$pre_out
+$mut_out
+실제 상태를 다시 확인해 같은 파일을 갱신 반환한다 —
 새 라운드가 아니라 같은 dev-$nn.md 의 재보고다. 주장을 실측에 맞게 고치거나,
 실측이 틀렸다면 그 근거를 NOTES 에 남긴다.
 CRITERIA 에 빠졌거나 안 했다고 적힌 성공 기준은 실제로 실행해 증거를 붙인다. 환경 탓에
@@ -1108,6 +1182,8 @@ CRITERIA 에 빠졌거나 안 했다고 적힌 성공 기준은 실제로 실행
 반환 첫 줄에 \`BLOCKED: 권한 거부 — {도구} · {거부 사유 원문}\` 을 적고 멈춘다.
 변이가 GREEN 으로 걸렸으면 보고가 아니라 테스트를 고친다 — 그 테스트는 약속한 동작을 판별하지
 못한다. 결과는 $dir/mut-$nn.md 에 있다.
+판정된 변이가 모자라면 위 !!! 줄을 먼저 보고, $dir/mut-$nn.md 가 있으면 대조군 출력도 본다.
+코드·테스트 문제면 고치고, 환경 문제면 그 근거를 NOTES 에 남긴다.
 갱신한 반환은 같은 경로 $dir/dev-$nn.md 에 다시 쓴다."
     rm -f "$dir/dev-$nn.md"
     if ! run_step "dev-$nn" "$M_DEV" "$(agent_tools "$AGENT_DIR/step-developer.md")" "$dir/dev-$nn.md" \
@@ -1760,7 +1836,7 @@ CRITERIA 는 정규 라운드와 같다 — 셸이 같은 재검증(CRITERIA·BA
             fi
             # adversary 수정분도 반드시 리뷰를 거친다 — 안 그러면 아무도 안 본 변경이
             # 클린을 달고 남는다 (adversary 는 깨는 역할이지 판정 역할이 아니다)
-            review_round "$dir" "$nn2" "$n" "$common" || return 1
+            review_round "$dir" "$nn2" "$n" "$common" adv || return 1
             verdict=$(verdict_of "$dir/rev-$nn2.md")
             echo "=== adv 수정분 리뷰 판정: ${verdict:-(VERDICT 줄 없음)}"
             case "$verdict" in

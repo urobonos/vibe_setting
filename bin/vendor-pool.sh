@@ -29,7 +29,8 @@
 #     신규 worktree(vendor 없음)에 vendor 를 채운다 — build/convert 는 각각 "이미 있는
 #     vendor" 를 전제해 신규 worktree(git worktree add 직후, vendor 는 gitignore 대상이라
 #     처음부터 없음)에는 못 쓴다. pool 있으면 하드링크 클론(수 초) · 없으면 최초 1회
-#     `composer install` 후 pool 화(다음부턴 재사용). vendor 가 이미 있으면 convert 로 위임.
+#     `composer install` 후 pool 화(다음부턴 재사용). vendor 가 이미 있으면 convert 로 위임
+#     — 단 이미 같은 pool 의 하드링크 클론 그대로면(stamp·표본 inode 일치) 재클론 없이 끝낸다.
 #     원본 레포의 .env.sandbox 를 .env 로 복사한다(gitignore 라 worktree 에 안 따라온다). 로컬 DB 호스트가 아니면 거부.
 
 HARNESS_ROOT="${HOME}/.claude"
@@ -172,12 +173,33 @@ cmd_ensure() {
     ensure_env "$wt"
 }
 
+# vendor 가 지금 lock·autoload 에 맞는 pool 의 하드링크 클론 그대로인가. 맞으면 convert(4.6만 파일
+# 재클론, ~80초)를 건너뛴다. stamp 일치 + 표본 파일이 pool 과 같은 inode 여야 한다 — dump-autoload 로
+# 다시 쓴 autoload 파일은 inode 가 달라져 convert 로 간다.
+vendor_is_pool_clone() {
+    local wt="$1" vdir="$1/vendor" pool sha f
+    [ -d "$vdir" ] && [ ! -L "$vdir" ] || return 1
+    sha=$(lock_sha "$wt/composer.lock")
+    pool="${POOL_ROOT}/$(pool_key "$wt")"
+    [ -d "$pool" ] || return 1
+    [ "$(tr -d '[:space:]' < "$pool/.lock-sha" 2>/dev/null)" = "$sha" ] || return 1
+    [ "$(tr -d '[:space:]' < "$vdir/.lock-sha" 2>/dev/null)" = "$sha" ] || return 1
+    for f in autoload.php composer/autoload_real.php composer/autoload_static.php composer/installed.php; do
+        [ -f "$pool/$f" ] && [ -f "$vdir/$f" ] || return 1
+        [ "$(stat -c %i "$pool/$f")" = "$(stat -c %i "$vdir/$f")" ] || return 1
+    done
+}
+
 ensure_vendor() {
     local wt="$1"
     local vdir="$wt/vendor"
     local lock="$wt/composer.lock"
 
     if [ -e "$vdir" ]; then
+        if vendor_is_pool_clone "$wt"; then
+            echo "vendor 이미 pool 하드링크 — 재클론 생략: $vdir"
+            return 0
+        fi
         echo "vendor 이미 존재 — convert 로 위임: $vdir"
         cmd_convert "$wt"
         return $?

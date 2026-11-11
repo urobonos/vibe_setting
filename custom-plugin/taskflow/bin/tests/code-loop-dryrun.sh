@@ -61,10 +61,11 @@ cat > "$TMP/bin/claude" <<'STUB'
 # 실제 CLI 와 같은 계약으로 받는다 — 프롬프트는 stdin, 도구 제한은 --allowed-tools.
 # (인자로 받던 예전 stub 은 프롬프트가 --- 로 시작할 때 CLI 가 옵션으로 파싱하는
 #  실제 결함을 못 잡았다. 2026-09-16 실사용에서 처음 드러났다)
-tools=""; strict=0; model=""; effort=""
+tools=""; strict=0; model=""; effort=""; deny=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --allowed-tools) tools="${2:-}"; shift 2 ;;
+    --disallowed-tools) deny="${2:-}"; shift 2 ;;
     --model) model="${2:-}"; shift 2 ;;
     --effort) effort="${2:-}"; shift 2 ;;
     --strict-mcp-config) strict=1; shift ;;
@@ -134,6 +135,7 @@ if [ -n "${T_TOOLSLOG:-}" ]; then
   printf '%s|%s|%s|%s\n' "$base" "$tools" "$(printf '%s' "$prompt" | head -1)" "$strict" >> "$T_TOOLSLOG"
 fi
 [ -n "${T_MODELLOG:-}" ] && printf '%s|%s|%s\n' "$base" "$model" "${effort:--}" >> "$T_MODELLOG"
+[ -n "${T_DENYLOG:-}" ] && printf '%s|%s\n' "$base" "$deny" >> "$T_DENYLOG"
 echo "stub: wrote $base"
 STUB
 chmod +x "$TMP/bin/claude"
@@ -582,6 +584,23 @@ reset; rc=$(runit T_WT="$WT_PU" PU_OUT='OK (8 tests, 12 assertions)' T_BASELINE=
 check "dev BASELINE Tests: 형식 주장 — 대조함(불일치 검출)" 1 "$([ "$(grep -c 'BASELINE 주장 vs 재실행 다름' "$TMP/out.txt")" -ge 1 ] && echo 1 || echo 0)"
 reset; rc=$(runit T_WT="$WT_PU" PU_OUT='FAILURES!\nTests: 7, Assertions: 10, Failures: 1.' T_BASELINE="$BL_TESTS" T_REV=CLEAN T_ADV=UPHELD)
 check "dev BASELINE Tests: 형식 — 일치" 0 "$(grep -c 'BASELINE 주장 vs 재실행 다름' "$TMP/out.txt")"
+
+echo "== AM2. BASELINE 자리표시·명령 뒤 주석 (ISS-1155 R1 2026-10-20) =="
+rm -f "$WT_PU/pu.calls"
+P_AM2="$TMP/prompts-am2"; mkdir -p "$P_AM2"
+reset; rc=$(runit T_PROMPTDIR="$P_AM2" T_WT="$WT_PU" PU_OUT='OK (7 tests, 10 assertions)' T_BASELINE='\n$ vendor/bin/phpunit --filter '\''{00-spec.md REGRESSION 88개 패턴 그대로}'\''\n후: OK (7 tests, 10 assertions)' T_REV=CLEAN T_ADV=UPHELD)
+check "자리표시 — 즉시 불일치" 1 "$([ "$(grep -c '실행 가능한 명령이 아니다(자리표시)' "$TMP/out.txt")" -ge 1 ] && echo 1 || echo 0)"
+check "자리표시 — eval 0회" 0 "$([ -s "$WT_PU/pu.calls" ] && echo 1 || echo 0)"
+check "자리표시 — 재보고 프롬프트에 !!! 원문" 1 "$([ "$(grep -c '실행 가능한 명령이 아니다(자리표시)' "$P_AM2/dev-01.md.prompt" 2>/dev/null)" -ge 1 ] && echo 1 || echo 0)"
+unset T_PROMPTDIR
+rm -f "$WT_PU/pu.calls"
+reset; rc=$(runit T_WT="$WT_PU" PU_OUT='OK (7 tests, 10 assertions)' T_BASELINE='\n$ vendor/bin/phpunit tests/x   (인접 회귀 — 수정 후에만 실행)\n후: OK (7 tests, 10 assertions)' T_REV=CLEAN T_ADV=UPHELD)
+check "명령 뒤 주석 — 떼고 재실행해 일치" 0 "$(grep -c 'BASELINE 주장 vs 재실행 다름\|자리표시' "$TMP/out.txt")"
+check "명령 뒤 주석 — 실제 재실행함" 1 "$([ -s "$WT_PU/pu.calls" ] && echo 1 || echo 0)"
+rm -f "$WT_PU/pu.calls"
+reset; rc=$(runit T_WT="$WT_PU" PU_OUT='OK (7 tests, 10 assertions)' T_BASELINE='\n$ vendor/bin/phpunit --filter '\''a{2}b|c{1,3}'\''\n후: OK (7 tests, 10 assertions)' T_REV=CLEAN T_ADV=UPHELD)
+check "정규식 수량자 — 자리표시 오탐 없음" 0 "$(grep -c '자리표시' "$TMP/out.txt")"
+check "정규식 수량자 — 재실행함" 1 "$([ -s "$WT_PU/pu.calls" ] && echo 1 || echo 0)"
 WT_NEON="$TMP/wt-neon"; mkdir -p "$WT_NEON/vendor/bin"
 printf '<?php\n$a = 1;\n$b = 2;\n' > "$WT_NEON/a.php"
 git -C "$WT_NEON" init -q; git -C "$WT_NEON" add a.php
@@ -724,7 +743,7 @@ issue_reset() {
   git -C "$IREPO" init -q; git -C "$IREPO" add -A; git -C "$IREPO" -c user.email=t@t -c user.name=t commit -qm init
 }
 issue_run() { env CODE_LOOP_BASE_ROOT="$IREPO" CODE_LOOP_ISSUE_SYNC_CMD="echo sync >> $TMP/isync.log; echo" "$@" \
-  timeout "$RUN_TIMEOUT" bash "$SUT" "ISS-9001 R1 — 드라이런 이슈 요청" > "$TMP/out.txt" 2>&1; echo $?; }
+  timeout "$RUN_TIMEOUT" bash "$SUT" "docs\wbs\issue\request\claude_req9001_dry.txt — 드라이런 이슈 요청 (본문 ISS-9002 무관)" > "$TMP/out.txt" 2>&1; echo $?; }
 idoc() { ls "$ISSD"/*/*-ISS-9001-*.md; }
 issue_reset; reset; rm -f "$TMP/isync.log"; rc=$(issue_run T_REV=CLEAN T_ADV=UPHELD)
 check "이슈 완료 — 완주" 0 "$rc"
@@ -791,6 +810,54 @@ rm -f "$WT_REG/reg.calls"; reset; rc=$(runit T_WT="$WT_REG" T_SPECNOTE='MUTATION
 check "변이 설명문 — 해석 불가로 재보고" 1 "$([ "$(grep -c "변이 조각 '(삭제)' 는 설명문이다" "$TMP/out.txt")" -ge 1 ] && echo 1 || echo 0)"
 check "REGRESSION 줄 없음 — 게이트 안 돈다" 0 "$(grep -c '\[reg-' "$TMP/out.txt")"
 
+echo "== AT1. 직전 CLEAN + worktree 무변경 라운드는 리뷰어를 다시 부르지 않는다 · 코드가 바뀌면 부른다 (2026-10-26) =="
+# 회귀 호출 기록(reg.calls)이 worktree 지문을 바꾸지 않게 exclude 한 별도 worktree
+WT_RSKIP="$TMP/wt-rskip"; mkdir -p "$WT_RSKIP/vendor/bin"
+printf '<?php\n$a = 1;\n' > "$WT_RSKIP/a.php"
+git -C "$WT_RSKIP" init -q; git -C "$WT_RSKIP" add a.php
+git -C "$WT_RSKIP" -c user.email=t@t -c user.name=t commit -qm init
+printf 'reg.calls\nvendor/\n' >> "$WT_RSKIP/.git/info/exclude"
+cp "$WT_REG/vendor/bin/phpunit" "$WT_RSKIP/vendor/bin/phpunit"
+rskc() { wc -l < "$WT_RSKIP/reg.calls" 2>/dev/null | tr -d ' ' || echo 0; }
+rm -f "$WT_RSKIP/reg.calls"; reset
+rc=$(runit T_WT="$WT_RSKIP" T_SPECNOTE="$REG_NOTE" REG_SEQ=red,red,green T_REV=CLEAN T_ADV=UPHELD)
+check "무변경 — 완주" 0 "$rc"
+check "무변경 — dev 2라운드" 2 "$(cnt 'dev-*.md')"
+check "무변경 — rev-02 리뷰어 호출 0" 0 "$(cnt 'rev-02-*.md')"
+check "무변경 — rev-02 셸 재사용 CLEAN" 1 "$(grep -c '^VERDICT: CLEAN' "$(d)/rev-02.md" 2>/dev/null)"
+check "무변경 — 생략 로그" 1 "$(grep -c '\[rev-02\] worktree 무변경·직전 CLEAN — 리뷰 생략' "$TMP/out.txt")"
+check "무변경 — 회귀는 다시 돈다(3회)" 3 "$(rskc)"
+rm -f "$WT_RSKIP/reg.calls"; reset
+rc=$(runit T_WT="$WT_RSKIP" T_DEVTOUCH="$WT_RSKIP/touch.txt" T_SPECNOTE="$REG_NOTE" REG_SEQ=red,red,green T_REV=CLEAN T_ADV=UPHELD)
+check "대조군 변경 — rev-02 리뷰어 2인 호출" 2 "$(cnt 'rev-02-*.md')"
+check "대조군 변경 — 생략 로그 없음" 0 "$(grep -c '리뷰 생략' "$TMP/out.txt")"
+rm -f "$WT_RSKIP/touch.txt" "$WT_RSKIP/reg.calls"; reset
+rc=$(runit T_WT="$WT_RSKIP" T_SPECNOTE="$REG_NOTE" REG_SEQ=green T_REV=FINDINGS,CLEAN T_ADV=UPHELD)
+check "직전 FINDINGS 무변경 — rev-02 리뷰어 호출(반박 판정)" 2 "$(cnt 'rev-02-*.md')"
+rm -f "$WT_RSKIP/reg.calls"; reset
+rc=$(runit T_WT="$WT_RSKIP" T_SPECNOTE="$REG_NOTE" REG_SEQ=green T_REV=CLEAN T_ADV=BROKEN,UPHELD)
+check "adv 수정분 무변경 — rev-02 리뷰어 호출" 2 "$(cnt 'rev-02-*.md')"
+rm -f "$WT_RSKIP/reg.calls"
+
+echo "== AT2. 변이 적용은 CRLF 줄끝을 보존한다 — 줄끝만으로 red 가 나는 거짓 판별 방지 (2026-10-22) =="
+WT_CRLF="$TMP/wt-crlf"; mkdir -p "$WT_CRLF/vendor/bin"
+printf '<?php\r\n$a = 1;\r\n$b = 2;\r\n' > "$WT_CRLF/a.php"
+git -C "$WT_CRLF" init -q; git -C "$WT_CRLF" -c core.autocrlf=false add a.php
+git -C "$WT_CRLF" -c user.email=t@t -c user.name=t commit -qm init
+# 호출마다 a.php 의 CR 바이트 수를 남긴다. 변이($a = 2;)가 들어왔고 CRLF 가 그대로일 때만 red.
+# CR 은 tr 로 센다 — Git Bash 의 grep 은 CRLF 줄끝을 줄바꿈으로 삼켜 `\r$` 가 늘 0 이다
+cat > "$WT_CRLF/vendor/bin/phpunit" <<'PU'
+#!/usr/bin/env bash
+cr=$(tr -cd '\r' < a.php | wc -c | tr -d ' '); echo "$cr" >> "$CRLF_LOG"
+if grep -q '^\$a = 2;' a.php && [ "$cr" = 3 ]; then printf 'FAILURES!\nTests: 1, Assertions: 1, Failures: 1.\n'; exit 1; fi
+echo 'OK (1 test, 1 assertion)'
+PU
+chmod +x "$WT_CRLF/vendor/bin/phpunit"
+CRLF_LOG="$TMP/crlf.calls"; rm -f "$CRLF_LOG"; reset
+rc=$(runit CRLF_LOG="$CRLF_LOG" T_WT="$WT_CRLF" T_SPECNOTE='MUTATIONS: 1\nMUTATION: a.php | $a = 1; ==> $a = 2; | vendor/bin/phpunit tests/unit' T_REV=CLEAN T_ADV=UPHELD)
+check "CRLF 변이 — 변이 사본의 CR 줄 수 보존" 3 "$(sed -n 2p "$CRLF_LOG" 2>/dev/null)"
+check "CRLF 변이 — red ✓ 판정" 1 "$(grep -c '^- red ✓ a.php' "$(d)/mut-01.md" 2>/dev/null)"
+
 echo "== AU. haiku 는 effort 미지정이면 high — 명시 effort 는 그대로 (2026-10-12) =="
 ML="$TMP/models.log"
 tier_of() { grep "^$1|" "$ML" | tail -1 | cut -d'|' -f2,3; }
@@ -802,6 +869,65 @@ check "haiku 아닌 spec — 그대로" "opus|medium" "$(tier_of 00-spec.md)"
 reset; : > "$ML"; rc=$(runit T_MODELLOG="$ML" CODE_LOOP_MODEL_DEV=haiku CODE_LOOP_EFFORT_DEV=low CODE_LOOP_MODEL_SUM=haiku:medium T_REV=CLEAN T_ADV=UPHELD)
 check "명시 effort — dev low 유지" "haiku|low" "$(tier_of dev-01.md)"
 check "명시 effort — sum medium 유지" "haiku|medium" "$(tier_of RESULT.md)"
+
+echo "== AV. 판정 안 된 변이는 통과가 아니다 — 대조군 red·vacuous 가 재보고로 간다 (2026-11-05) =="
+WT_MG="$TMP/wt-mg"; mkdir -p "$WT_MG/vendor/bin"
+printf '<?php\n$a = 1;\n$b = 2;\n' > "$WT_MG/a.php"
+git -C "$WT_MG" init -q; git -C "$WT_MG" add a.php
+git -C "$WT_MG" -c user.email=t@t -c user.name=t commit -qm init
+# 인자로 대조군을 고른다 — tests/redctl 은 늘 red, tests/vac 은 assertion 0, 그 밖은 변이가 들어와야 red
+cat > "$WT_MG/vendor/bin/phpunit" <<'PU'
+#!/usr/bin/env bash
+case "$*" in
+  *redctl*) printf 'CTRL-RED-MARK\nFAILURES!\nTests: 1, Assertions: 1, Failures: 1.\n'; exit 1 ;;
+  *vac*) echo 'OK, but incomplete. Tests: 1, Assertions: 0'; exit 0 ;;
+esac
+if grep -q '^\$a = 9;' a.php; then printf 'FAILURES!\nTests: 1, Assertions: 1, Failures: 1.\n'; exit 1; fi
+echo 'OK (1 test, 1 assertion)'
+PU
+chmod +x "$WT_MG/vendor/bin/phpunit"
+M_OK='MUTATION: a.php | $a = 1; ==> $a = 9; | vendor/bin/phpunit tests/ok'
+M_RED='MUTATION: a.php | $b = 2; ==> $b = 9; | vendor/bin/phpunit tests/redctl'
+M_RED2='MUTATION: a.php | $a = 1; ==> $a = 8; | vendor/bin/phpunit tests/redctl2'
+M_VAC='MUTATION: a.php | $b = 2; ==> $b = 8; | vendor/bin/phpunit tests/vac'
+mres() { grep -c "^MUTATION_RESULT: $1\$" "$(d)/mut-01.md" 2>/dev/null; }
+reset; export T_PROMPTDIR="$TMP/prompts-av"; rm -rf "$T_PROMPTDIR"; mkdir -p "$T_PROMPTDIR"
+rc=$(runit T_WT="$WT_MG" T_SPECNOTE="MUTATIONS: 2\n$M_RED\n$M_RED2" T_REV=CLEAN T_ADV=UPHELD)
+check "전건 대조군 red — 판정 수 기록" 1 "$(mres 'judged=0 invalid=2 total=2')"
+check "전건 대조군 red — !!! 판별력 미검증" 1 "$([ "$(grep -c '^!!! .*판정된 변이 0건.*판별력 미검증' "$TMP/out.txt")" -ge 1 ] && echo 1 || echo 0)"
+check "전건 대조군 red — 재보고 2회" 2 "$(grep -c '셸 재검증 불일치 — 재보고 요청' "$TMP/out.txt")"
+check "전건 대조군 red — 대조군 출력을 report 에 남긴다" 2 "$(grep -c 'CTRL-RED-MARK' "$(d)/mut-01.md")"
+check "재보고 프롬프트 — !!! 줄 원문" 1 "$(grep -c '^!!! .*판정된 변이 0건' "$T_PROMPTDIR/dev-01.md.prompt")"
+check "재시도 소진 — 리뷰어로 넘긴다" 1 "$(grep -c '셸 재검증 재시도 소진' "$TMP/out.txt")"
+check "리뷰어 프롬프트 — 판정 무효 = 판별력 미검증" 1 "$(grep -c '판별력 미검증이다' "$T_PROMPTDIR/rev-01-correctness.md.prompt")"
+reset; rc=$(runit T_WT="$WT_MG" T_SPECNOTE="$M_VAC" T_REV=CLEAN T_ADV=UPHELD)
+check "기준 없음 · 전건 vacuous — judged 0 이면 재보고" 2 "$(grep -c '셸 재검증 불일치 — 재보고 요청' "$TMP/out.txt")"
+check "기준 없음 · 전건 vacuous — 기록" 1 "$(mres 'judged=0 invalid=1 total=1')"
+reset; rc=$(runit T_WT="$WT_MG" T_SPECNOTE="MUTATIONS: 2\n$M_OK\n$M_RED" T_REV=CLEAN T_ADV=UPHELD)
+check "기준 2 · 판정 1 — 기준 미달 재보고" 2 "$(grep -c '셸 재검증 불일치 — 재보고 요청' "$TMP/out.txt")"
+check "기준 2 · 판정 1 — 기록" 1 "$(mres 'judged=1 invalid=1 total=2')"
+reset; rc=$(runit T_WT="$WT_MG" T_SPECNOTE="MUTATIONS: 1\n$M_OK\n$M_RED" T_REV=CLEAN T_ADV=UPHELD)
+check "기준 1 · 판정 1 · 무효 1 — 통과" 0 "$(grep -c '셸 재검증 불일치' "$TMP/out.txt")"
+check "기준 1 · 판정 1 · 무효 1 — 기록" 1 "$(mres 'judged=1 invalid=1 total=2')"
+reset; rc=$(runit T_WT="$WT_MG" T_SPECNOTE='MUTATIONS: 1\nMUTATION: a.php | $없는조각 ==> $x | vendor/bin/phpunit tests/ok' T_REV=CLEAN T_ADV=UPHELD)
+check "조각 없음 — 무효로 센다" 1 "$(mres 'judged=0 invalid=1 total=1')"
+reset; rc=$(runit T_WT="$WT_MG" T_SPECNOTE="MUTATIONS: 1\n$M_OK" T_REV=CLEAN T_ADV=UPHELD)
+check "전건 판정 — 통과" 0 "$(grep -c '셸 재검증 불일치' "$TMP/out.txt")"
+check "전건 판정 — 기록" 1 "$(mres 'judged=1 invalid=0 total=1')"
+reset; rc=$(runit T_SPECNOTE="MUTATIONS: 1\n$M_OK" T_REV=CLEAN T_ADV=UPHELD)
+check "기준 있음 · WORKTREE 없음 — 재보고" 2 "$(grep -c '셸 재검증 불일치 — 재보고 요청' "$TMP/out.txt")"
+reset; rc=$(runit T_SPECNOTE="$M_OK" T_REV=CLEAN T_ADV=UPHELD)
+check "기준 없음 · WORKTREE 없음 — 막지 않는다" 0 "$(grep -c '셸 재검증 불일치' "$TMP/out.txt")"
+unset T_PROMPTDIR
+
+echo "== AW. 리뷰어·adversary 는 Edit 금지, dev·spec 은 그대로 (2026-11-05) =="
+DL="$TMP/deny.log"; : > "$DL"; reset; rc=$(runit T_DENYLOG="$DL" T_REV=CLEAN T_ADV=UPHELD)
+dn() { grep "^$1|" "$DL" | tail -1 | cut -d'|' -f2; }
+check "rev correctness — Edit 금지" "Edit,NotebookEdit" "$(dn rev-01-correctness.md)"
+check "rev design — Edit 금지" "Edit,NotebookEdit" "$(dn rev-01-design.md)"
+check "adv — Edit 금지" "Edit,NotebookEdit" "$(dn adv-01.md)"
+check "dev — 금지 없음" 1 "$(grep -c '^dev-01.md|$' "$DL")"
+check "spec — 금지 없음" 1 "$(grep -c '^00-spec.md|$' "$DL")"
 
 # 전 시나리오 누적 출력에서 셸 오류 — 어느 스텝 프롬프트든 따옴표 절단·오타가 나면 여기서 잡힌다
 check "전 시나리오 셸 오류 0" 0 "$(grep -cE 'not a valid identifier|command not found|syntax error|unexpected EOF' "$TMP/all-out.txt")"

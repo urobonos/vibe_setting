@@ -39,6 +39,8 @@ source "$HARNESS_LIB/product-resolver.sh" 2>/dev/null || {
   echo "[session-completeness-check] product-resolver.sh 로드 실패" >&2
   exit 0
 }
+# shellcheck disable=SC1091
+source "$HARNESS_LIB/fast-files.sh" 2>/dev/null || exit 0
 PRODUCT=$(resolve_product "$CWD")
 # product 불명(제거된 worktree cwd 등) = 기록 대상 없음. 빈 껍데기 tasks/ 를 만들지 않는다.
 [ -n "$PRODUCT" ] || exit 0
@@ -94,15 +96,16 @@ if [ -f "$EDIT_FLAG" ] && [ "$IS_NONCODE_ONLY" = false ]; then
     STAGE_DOC=$(find "$TASK_DIR" \( -name '*analyze*' -o -name '*plan*' -o -name '*result*' -o -name '*unified*' \) -type f 2>/dev/null | head -1)
   fi
 
-  # output/ 오늘 생성·수정된 .md 확인 (분석·문서 세션)
-  if [ -d "$OUTPUT_DIR" ]; then
-    OUTPUT_DOC=$(find "$OUTPUT_DIR" -name '*.md' -type f -newermt "$TODAY_ISO" 2>/dev/null | head -1)
-  fi
-
   # working/ 진행 중 단일 통합 문서 확인
   # working/ 는 product 분리 없이 글로벌 통합 — 파일명 prefix 로 product 식별
   if [ -d "$WORKING_DIR" ]; then
     WORKING_DOC=$(find "$WORKING_DIR" -name "*${PRODUCT}*" -type f 2>/dev/null | head -1)
+  fi
+
+  # output/ 오늘 생성·수정된 .md 확인 (분석·문서 세션)
+  # output/ 는 파일이 수십만 개라 훑는 데 오래 걸린다 — 작은 tasks/·working/ 에서 이미 찾았으면 건너뛴다
+  if [ -z "$STAGE_DOC" ] && [ -z "$WORKING_DOC" ] && [ -d "$OUTPUT_DIR" ]; then
+    OUTPUT_DOC=$(ff_any_md_since "$OUTPUT_DIR" "$TODAY_ISO")
   fi
 
   if [ -z "$STAGE_DOC" ] && [ -z "$OUTPUT_DOC" ] && [ -z "$WORKING_DOC" ]; then

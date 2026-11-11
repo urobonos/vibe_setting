@@ -187,7 +187,7 @@ MM = 1 .. 3   (CODE_LOOP_ADV_CAP, 0 = 무제한)
 
 ## 이슈 문서 상태 전이 — 시작에 한 번, 종료에 한 번
 
-요청에 `ISS-N` 이 있고 기준 레포(BASE_ROOT)에 그 이슈 문서가 있으면 러너가 문서 상태를 맞춘다. 로직은 `bin/code-loop-issue.sh` 하나다.
+이슈 번호가 정해지고(아래 출처) 기준 레포(BASE_ROOT)에 그 이슈 문서가 있으면 러너가 문서 상태를 맞춘다. 로직은 `bin/code-loop-issue.sh` 하나다.
 
 | 시점 | 문서가 pending | progress | resolved |
 |---|---|---|---|
@@ -197,7 +197,7 @@ MM = 1 .. 3   (CODE_LOOP_ADV_CAP, 0 = 무제한)
 - 시트 동기화(`tools/scripts/wbs-sheet-sync.sh {레포}`)는 실패해도 run 은 계속한다 — 다음 동기화가 문서 기준으로 덮는다.
 - **이력 표(## 6.)는 쓰지 않는다** — 허브가 투입·정착 때 커밋한다. 러너가 메인 트리에 미커밋 행을 남기면 정착 ff 를 막는다. 그래서 이미 progress 인 재run 은 메인 트리를 전혀 건드리지 않고, 첫 투입의 전이(폴더 + frontmatter)만 미커밋으로 남는다 (2026-10-12 사용자 결정).
 - **resolved 로는 옮기지 않는다.** R 으로 나뉜 이슈는 run 1개 끝이 종결이 아니고, 정착·검증하는 쪽(허브)이 옮긴다.
-- 첫 번째 `ISS-N` 만 본다 — 요청서 첫 줄이 `ISS-N Rn — …` 이다. `--resume` 은 착수 전이를 다시 하지 않고(`ISSUE_STARTED`), 종료 로그·동기화는 끝날 때마다 한다.
+- **번호 출처는 둘뿐이다 — 명시값 `CODE_LOOP_ISSUE=ISS-N`(`none` 이면 끔) > 요청서 파일명 `request/claude_req<N>…`.** 요청 본문의 `ISS-N` 은 쓰지 않는다 — 배정문 상용구의 남의 번호를 잡으면 남의 pending 이슈를 옮긴다. `claude_feat`·`claude_reqmig`·`claude_reqbundle` 요청은 전이하지 않고, 출처가 없으면 log 1줄만 남긴다. `--resume` 은 착수 전이를 다시 하지 않고(`ISSUE_STARTED`), 종료 로그·동기화는 끝날 때마다 한다.
 - 이슈 상태 규약 SSOT 는 레포 `docs/wbs/issue/README.md` §1(폴더 + frontmatter 를 같이 바꾼다)이다.
 
 ## 재개

@@ -130,12 +130,32 @@ def open_tab():
     return gspread.authorize(cred).open_by_key(SHEET_ID).get_worksheet_by_id(GID)
 
 
+def trimmed(rows):
+    """비교용 정규화 — 셀은 문자열, 행 끝 빈 셀과 표 끝 빈 행은 버린다 (get_all_values 가 폭을 맞춰 채운다)."""
+    out = []
+    for r in rows:
+        r = [str(c) for c in r]
+        while r and r[-1] == '':
+            r.pop()
+        out.append(r)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
 def push(issues, sheet):
-    """레포 → 시트. 상태를 포함해 전 열을 문서 기준으로 덮어쓴다."""
+    """레포 → 시트. 상태를 포함해 전 열을 문서 기준으로 덮어쓴다.
+
+    시트 현재 값이 올릴 값과 같으면 쓰지 않는다 — 무변경 회차의 clear·update 를 없앤다.
+    비교 기준은 로컬 지문이 아니라 시트 실값이다. 누가 시트를 손으로 고쳤으면 달라지므로 덮어쓴다.
+    """
     ws = open_tab()
     body = [HDR] + [[issues[t]['_dir'] if c == '상태' else issues[t].get(c, '')
                      for c in HDR]
                     for t in sorted(issues, key=lambda x: int(x[4:]))]
+    if trimmed(ws.get_all_values()) == trimmed(body):
+        print('[%s] ← 이슈 %d건 — 시트와 동일, 쓰기 생략' % (ws.title, len(issues)))
+        return []
     ws.clear()
     ws.update(body, 'A1', value_input_option='RAW')
     new = [t for t in issues if t not in sheet]
