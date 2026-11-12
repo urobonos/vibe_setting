@@ -183,7 +183,7 @@ frontmatter `triggers` 매칭 시 즉시 호출. 모호한 경우 한 줄 확인
 | 비가역적 작업 | SSM send-command **변경계** (서버 명령 실행) / sync (로컬 commit) — 사용자 명시 |
 | 광범위 영향 | 다중 인스턴스 send-command — 사용자 명시 |
 | 외부 시스템 연동 | aws ssm API 호출 = §3 매칭 — 사용자 명시 (aws skill §"실행 주체" 정합). **조회계 예외는 아래 참조** |
-| 권한 외 파일 접근 | 서버 `/etc/`·`.env` 접근 시 사용자 명시 |
+| 권한 외 파일 접근 | 서버 `/etc/`·`.env` 접근 시 사용자 명시. 키 생성 = `C:\Works\infra\aws\keys-and-secrets.md` §2 가드형 2단계 / 서버 `.env` 편집 = `C:\Works\infra\aws\env-registration.md` §3-1 (실물 경로 편집 · 릴리스 심링크에 `sed -i` 금지) |
 
 **§3 우선 적용 - 모드별 자동화 수준:**
 - `connect` 조회계 (describe/get-command-invocation) = 자동

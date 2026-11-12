@@ -81,6 +81,8 @@ AWS 서비스 연동을 위한 스킬. Lambda(Python) 를 중심으로 SQS/SNS �
 
 > **Why:** 시크릿 노출 시 비가역적 영향 — 토큰 회전, 권한 재배포, 침해 사후 조사 비용이 모두 발생. KMS/Secrets Manager 는 회전/감사 자동화 인프라.
 
+> **HongCafe 절차 SSOT:** 키 생성 = `C:\Works\infra\aws\keys-and-secrets.md` §2 가드형 2단계 / 서버 `.env` 편집 = `C:\Works\infra\aws\env-registration.md` §3-1 (실물 경로 편집 · 릴리스 심링크에 `sed -i` 금지). 절차 본문은 그 문서에만 둔다.
+
 ### 2.2. 다국가 배포 환경 분리
 
 다국가 서비스는 국가별 `.env` + `deploy.sh` 로 배포를 분리한다. 코드는 동일하게 유지하고 환경변수만 국가별로 주입.
