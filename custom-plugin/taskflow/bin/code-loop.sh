@@ -706,9 +706,11 @@ verify_mechanical() {
 # 생략 표기(`…`·`...`)가 든 명령도 거른다 — 리뷰어가 줄여 쓴 `--filter '...'` 를 그대로 돌리면 필터가 전 테스트에
 # 매치해 스위트 전체(17분)가 돈다.
 # 작은따옴표 구간 안은 셸이 아무것도 해석하지 않으므로 메타문자 검사에서 뺀다 (`--filter 'A|B'`).
-# 큰따옴표 구간은 `$(`·백틱이 살아 있어 그대로 검사한다. 따옴표 판정은 셸과 같은 상태기계로 한다 —
+# 큰따옴표 구간 안의 `;&|<>` 도 셸에겐 글자라 뺀다 (`--filter "A|B"`) — `$(`·백틱은 살아 있어 계속 검사한다.
+# 따옴표 판정은 셸과 같은 상태기계로 한다 —
 # 정규식으로 '...' 만 지우면 `\'`·`"'"` 처럼 셸은 따옴표로 안 보는 자리를 구간으로 오인해 `;` 를 숨긴다.
-# 닫히지 않은 작은따옴표는 거부한다. 라운드마다 백틱 토큰 수십 개가 여기를 지나므로 프로세스를 아낀다 —
+# 닫히지 않은 따옴표와 `$'…'`(ANSI-C — 안의 `\'` 가 이스케이프라 이 상태기계가 구간을 오인한다)는 거부한다.
+# 라운드마다 백틱 토큰 수십 개가 여기를 지나므로 프로세스를 아낀다 —
 # 따옴표·백슬래시가 없으면 셸 패턴으로 끝내고, 그 외에만 awk 상태기계 1회.
 PHPUNIT_PREFIX_RE='^([^ ]*php(\.exe)? +)?[^ ]*vendor/bin/phpunit( |$)'
 PYTEST_PREFIX_RE='^[^ ]*python[0-9.]*(\.exe)?( +-[A-Za-z]+)* +-m +pytest( |$)'
@@ -729,11 +731,13 @@ safe_cmd_with_prefix() {
         c = substr(s, i, 1)
         if (sq) { if (c == "\047") sq = 0; continue }
         if (c == "\\") { bare = bare substr(s, i, 2); i++; continue }
+        if (c == "$" && !dq && substr(s, i + 1, 1) == "\047") exit 1
         if (c == "\047" && !dq) { sq = 1; continue }
         if (c == "\"") dq = !dq
+        if (dq && c ~ /[;&|<>]/) continue
         bare = bare c
       }
-      if (sq || bare ~ /[;&|><`]/ || index(bare, "$(")) exit 1
+      if (sq || dq || bare ~ /[;&|><`]/ || index(bare, "$(")) exit 1
       if (s !~ ENVIRON["PREFIX_RE"]) exit 1
     }'
 }
@@ -1202,14 +1206,34 @@ CRITERIA 에 빠졌거나 안 했다고 적힌 성공 기준은 실제로 실행
 # (10-12 ISS-1074·1090·1088·1030). 셸엔 그 상한이 없다 — 명령마다 CODE_LOOP_REGRESSION_TIMEOUT_MIN(기본 60분).
 # 동시 run 8~9개가 전체 스위트를 같이 돌리면 메모리가 모자라 전 run 공통 잠금으로 직렬화한다
 # (Git Bash 엔 flock 이 없어 mkdir 잠금 — 잡은 러너가 죽었으면 넘겨받는다).
-# 결과 reg-NN.md 의 `REGRESSION_RESULT:` 줄이 있으면 재개 때 다시 돌리지 않는다 — RED 였던 라운드를
-# 고친 코드로 다시 돌리면 green 이 나와 다음 라운드의 리뷰를 건너뛴다.
+# 결과 reg-NN.md 의 `REGRESSION_RESULT: GREEN|RED` 줄이 있으면 재개 때 다시 돌리지 않는다 — RED 였던 라운드를
+# 고친 코드로 다시 돌리면 green 이 나와 다음 라운드의 리뷰를 건너뛴다. BROKEN 은 재사용하지 않는다 —
+# 00-spec 을 고친 뒤 재개하므로 줄을 다시 해석해야 한다.
 REGRESSION_TIMEOUT_MIN="${CODE_LOOP_REGRESSION_TIMEOUT_MIN:-60}"
 REGRESSION_LOCK="$STATE_DIR/.regression.lock"
+REGRESSION_RUN_DIR_TOKEN='<run 디렉토리>'
 
+# 요청서 관례 `--log-junit <run 디렉토리>/…` 의 자리표시는 셸이 이 run 의 디렉토리(C:/… 형식)로 바꾼다 —
+# 그대로 두면 `<` `>` 가 리다이렉션이라 명령이 해석 불가가 된다.
 regression_lines() {
+  local run_dir
+  run_dir=$(dirname "$1")
+  command -v cygpath >/dev/null 2>&1 && run_dir=$(cygpath -m "$run_dir")
   grep -hE '^[[:space:]#>*-]*REGRESSION:' "$1" 2>/dev/null \
-    | sed -E 's/^[[:space:]#>*-]*REGRESSION:[[:space:]]*//; s/[[:space:]]+$//'
+    | sed -E 's/^[[:space:]#>*-]*REGRESSION:[[:space:]]*//; s/[[:space:]]+$//' \
+    | TOKEN="$REGRESSION_RUN_DIR_TOKEN" RUN_DIR="$run_dir" awk '
+        { t = ENVIRON["TOKEN"]
+          while ((i = index($0, t)) > 0) $0 = substr($0, 1, i - 1) ENVIRON["RUN_DIR"] substr($0, i + length(t))
+          print }'
+}
+
+# phpunit·pytest 접두로 시작하는데 safe_cmd_with_prefix 가 거부한 줄의 사유
+regression_unparsed_reason() {
+  case "$1" in
+    *'<'*'>'*)     echo "꺾쇠 자리표시(<…>)가 남아 있다 — 셸은 리다이렉션으로 읽는다" ;;
+    *'…'*|*'...'*) echo "생략 부호(… · ...)가 있다 — 명령 전문이 아니다" ;;
+    *)             echo "따옴표 밖에 셸 메타문자(; & | < > \` \$( )가 있거나, 따옴표가 닫히지 않았거나, \$'…' 를 썼다" ;;
+  esac
 }
 
 regression_lock() {
@@ -1237,15 +1261,37 @@ regression_run() {
     wait "$c"' _ "$1" "$2" "$3" < /dev/null
 }
 
-# 0 = 통과(줄 없음·GREEN·판정 무효) / 1 = red
+# 0 = 통과(줄 없음·GREEN·판정 무효) / 1 = red / BLOCKED_EXIT = BROKEN(해석 불가·실행 0 — BLOCKED.md 남기고 멈춤)
 regression_gate() {
-  local dir="$1" nn="$2" report="$dir/reg-$2.md" cmds root cmd kind log rc verdict red=0 i=0
+  local dir="$1" nn="$2" report="$dir/reg-$2.md" cmds root cmd kind log rc verdict red=0 i=0 runnable=0 problems=""
   cmds=$(regression_lines "$dir/00-spec.md")
   [ -n "$cmds" ] || return 0
   case "$(sed -nE 's/^REGRESSION_RESULT: ([A-Z]+).*/\1/p' "$report" 2>/dev/null | tail -1)" in
     GREEN) echo "--- [reg-$nn] 기존 결과 재사용 — GREEN"; return 0 ;;
     RED)   echo "--- [reg-$nn] 기존 결과 재사용 — RED"; return 1 ;;
   esac
+  # 돌리기 전에 줄을 가른다. 접두가 phpunit·pytest 인데 해석 못 한 줄이 있거나 돌릴 명령이 0 개면 GREEN 이 아니라
+  # BROKEN 으로 멈춘다 — 00-spec 결함이라 dev 에게 돌려도 고칠 수 없고, 건너뛰고 GREEN 을 쓰면 회귀가 0 회 돈다.
+  # 접두가 없는 줄(`OK (N tests…)` 같은 설명문)은 건너뛴다.
+  while IFS= read -r cmd; do
+    [ -n "$cmd" ] || continue
+    if [ -n "$(mutation_runner "$cmd")" ]; then
+      runnable=$((runnable + 1))
+    elif printf '%s' "$cmd" | grep -qE "$PHPUNIT_PREFIX_RE|$PYTEST_PREFIX_RE"; then
+      problems="$problems- \`$cmd\` — $(regression_unparsed_reason "$cmd")"$'\n'
+    fi
+  done <<< "$cmds"
+  [ "$runnable" -gt 0 ] || problems="${problems}- 돌릴 phpunit·pytest 명령이 0 개다 — REGRESSION 줄이 전부 설명문이다"$'\n'
+  if [ -n "$problems" ]; then
+    { echo "# 셸 회귀 게이트 (라운드 $nn)"; echo
+      echo "REGRESSION 줄을 해석하지 못해 아무 명령도 돌리지 않았다:"; echo
+      printf '%s' "$problems"; echo
+      echo "REGRESSION_RESULT: BROKEN"; } > "$report"
+    printf '# 회귀 게이트 BROKEN — 중단\n\n00-spec.md 의 REGRESSION 줄을 셸이 해석하지 못했다:\n\n%s\n결과: reg-%s.md\n재개: 00-spec.md 의 REGRESSION 줄을 고친 뒤 code-loop.sh --resume %s\n' \
+      "$problems" "$nn" "$(basename "$dir")" > "$dir/BLOCKED.md"
+    echo "!!! [reg-$nn] 셸 회귀 BROKEN — REGRESSION 줄 해석 불가, 멈춘다: $dir/BLOCKED.md"
+    return "$BLOCKED_EXIT"
+  fi
   root=$(worktree_of "$dir/00-spec.md")
   if [ -z "$root" ] || [ ! -d "$root" ]; then
     echo "!!! [reg-$nn] 회귀 검증 불가 — WORKTREE 없음 (막지 않고 넘긴다)"
@@ -1259,7 +1305,7 @@ regression_gate() {
     i=$((i + 1)); log="$dir/reg-$nn-$i.log"
     kind=$(mutation_runner "$cmd")
     if [ -z "$kind" ]; then
-      echo "!!! [reg-$nn] REGRESSION 줄 해석 불가(phpunit·pytest 명령만) — 건너뜀: $cmd" | tee -a "$report"
+      echo "--- [reg-$nn] REGRESSION 설명문 줄(phpunit·pytest 접두 없음) — 건너뜀: $cmd" | tee -a "$report"
       continue
     fi
     echo "=== [reg-$nn] $i: $cmd"
@@ -1722,8 +1768,11 @@ WHY 에는 무엇을 왜 그렇게 했는지 + 남겨둔 선택지와 이유 + �
     echo "=== 라운드 $n 판정: ${verdict:-(VERDICT 줄 없음)}"
     case "$verdict" in
       CLEAN*)
-        # 리뷰 CLEAN 이어도 셸 회귀가 red 면 dev 로 되돌린다 (정규 캡 계상)
-        regression_gate "$dir" "$nn" && break
+        # 리뷰 CLEAN 이어도 셸 회귀가 red 면 dev 로 되돌린다 (정규 캡 계상). BROKEN 은 dev 가 못 고치니 멈춘다
+        local reg_rc=0
+        regression_gate "$dir" "$nn" || reg_rc=$?
+        [ "$reg_rc" = 0 ] && break
+        [ "$reg_rc" = "$BLOCKED_EXIT" ] && return "$BLOCKED_EXIT"
         verdict="FINDINGS (셸 회귀 red — reg-$nn.md)"
         if [ "$DEV_CAP" -gt 0 ] && [ "$n" -eq "$DEV_CAP" ]; then
           echo "=== 캡 $DEV_CAP 소진 — 회귀 red 를 잔여로 넘긴다"
@@ -1842,7 +1891,10 @@ CRITERIA 는 정규 라운드와 같다 — 셸이 같은 재검증(CRITERIA·BA
             case "$verdict" in
               CLEAN*)
                 # 수정분도 셸 회귀를 거친다. red 면 정규 루프로 되돌리지 않고 잔여로 닫는다 (아래 * 와 같은 이유)
-                if ! regression_gate "$dir" "$nn2"; then
+                local reg_rc=0
+                regression_gate "$dir" "$nn2" || reg_rc=$?
+                [ "$reg_rc" = "$BLOCKED_EXIT" ] && return "$BLOCKED_EXIT"
+                if [ "$reg_rc" -ne 0 ]; then
                   verdict="FINDINGS (셸 회귀 red — reg-$nn2.md)"
                   echo "=== adv 수정분 회귀 red — 잔여로 넘기고 게이트를 닫는다"
                   break

@@ -141,7 +141,7 @@ NN = 1 .. 5
 4. CLEAN → 셸 회귀 게이트(REGRESSION 줄 있을 때) → green 이면 adv-loop / FINDINGS·회귀 red → NN+1 / 캡 소진 → adv 안 돈다 (깰 것이 없다)
 ```
 
-**셸 회귀 게이트 — 전체 회귀는 dev 자기신고가 아니라 셸 실측이다.** spec 의 `REGRESSION: {phpunit·pytest 명령}` 줄을 리뷰 CLEAN 뒤·adv 앞에 셸이 worktree 에서 분할 없이 1회 돌린다(명령당 `CODE_LOOP_REGRESSION_TIMEOUT_MIN`, 기본 60분). dev 의 Bash 600s 상한에 걸려 전체 unit 이 분할·생략되고 그 자백이 재보고 왕복을 만들던 자리다(10-12 ISS-1074·1090·1088·1030). red 면 1회 재실행 — green 이면 flaky 로 `reg-NN.md` 에 적고 통과, 아니면 dev 재진입(정규 캡 계상, 직전 지적 = `reg-NN.md`). adv BROKEN 수정분도 리뷰 CLEAN 뒤 같은 게이트를 지나고, red 면 잔여로 닫는다. 동시 run 의 메모리 압박 때문에 전 run 공통 잠금(`state/code-loop/.regression.lock`)으로 직렬화한다. `REGRESSION_RESULT:` 줄이 남은 라운드는 `--resume` 때 다시 돌리지 않는다.
+**셸 회귀 게이트 — 전체 회귀는 dev 자기신고가 아니라 셸 실측이다.** spec 의 `REGRESSION: {phpunit·pytest 명령}` 줄을 리뷰 CLEAN 뒤·adv 앞에 셸이 worktree 에서 분할 없이 1회 돌린다(명령당 `CODE_LOOP_REGRESSION_TIMEOUT_MIN`, 기본 60분). dev 의 Bash 600s 상한에 걸려 전체 unit 이 분할·생략되고 그 자백이 재보고 왕복을 만들던 자리다(10-12 ISS-1074·1090·1088·1030). red 면 1회 재실행 — green 이면 flaky 로 `reg-NN.md` 에 적고 통과, 아니면 dev 재진입(정규 캡 계상, 직전 지적 = `reg-NN.md`). adv BROKEN 수정분도 리뷰 CLEAN 뒤 같은 게이트를 지나고, red 면 잔여로 닫는다. 동시 run 의 메모리 압박 때문에 전 run 공통 잠금(`state/code-loop/.regression.lock`)으로 직렬화한다. `REGRESSION_RESULT: GREEN|RED` 줄이 남은 라운드는 `--resume` 때 다시 돌리지 않는다. **해석 불가는 BROKEN 으로 멈춘다(fail-closed)** — 접두가 phpunit·pytest 인데 셸이 해석하지 못한 줄이 하나라도 있거나 돌릴 명령이 0 개면, 아무것도 돌리지 않고 `REGRESSION_RESULT: BROKEN`(줄 원문·사유)과 `BLOCKED.md` 를 남긴 뒤 종료 코드 `77` 로 멈춘다. 00-spec 결함이라 dev 가 고칠 수 없다. 00-spec 을 고친 뒤 `--resume` 하면 그 게이트부터 다시 해석한다. 접두가 없는 줄(`OK (N tests…)` 같은 설명문)은 건너뛴다. 자리표시 `<run 디렉토리>` 는 셸이 이 run 의 디렉토리(`C:/…`)로 바꾸고, 큰따옴표 안의 `;&|<>` 는 글자로 본다(`--filter "A|B"`).
 
 **MUTATION 줄 — spec 이 완성형으로 쓰면 dev 는 다시 쓰지 않는다.** 삭제는 `==>` 뒤를 비운다. `(삭제)` 같은 괄호 설명문은 실행 전에 해석 불가로 돌린다(리터럴 치환 → crash 왕복, ISS-1067).
 
@@ -179,7 +179,7 @@ MM = 1 .. 3   (CODE_LOOP_ADV_CAP, 0 = 무제한)
 
 **CLEAN+UPHELD 가 아니면 RESULT.md 첫 줄은 `> [미수렴] dev=… adv=…` 다** (정체 정지면 그 사유가 붙는다). 중단(return·한도·TERM)은 run.log 끝에 `code-loop 종료 (abort=rc)` 로 남는다.
 
-종료 코드: `0` 완주(RESULT 있음 — `[미수렴]` 여부는 첫 줄로 본다) · `1` 실패·중단 · `2` 크기 게이트(TOO-LARGE) · `3` 반환(착수 불가) · `4` adv 캡 도달 · `75` 사용량 한도 · `77` dev 권한 거부(`BLOCKED.md` — 우회 없이 정지, `--resume` 은 dev 부터) · `143` TERM.
+종료 코드: `0` 완주(RESULT 있음 — `[미수렴]` 여부는 첫 줄로 본다) · `1` 실패·중단 · `2` 크기 게이트(TOO-LARGE) · `3` 반환(착수 불가) · `4` adv 캡 도달 · `75` 사용량 한도 · `77` 사람 판단 정지(`BLOCKED.md` 에 사유 — dev 권한 거부면 `--resume` 은 dev 부터, 회귀 BROKEN 이면 00-spec 을 고친 뒤 그 게이트부터) · `143` TERM.
 
 `RESULT.md` 가 없으면 루프가 완주하지 못한 것이고, 러너가 그 사실과 `--resume` 안내를 낸다. **조용히 성공으로 보이게 하지 않는다** — 메인이 잘못된 판단을 하는 것이 미완주보다 나쁘다.
 

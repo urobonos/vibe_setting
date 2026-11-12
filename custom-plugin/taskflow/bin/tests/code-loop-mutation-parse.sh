@@ -8,11 +8,19 @@ check() { if [ "$2" = "$3" ]; then pass=$((pass + 1)); echo "   PASS $1"; else f
 ok() { is_phpunit_cmd "$1" && echo 1 || echo 0; }
 P=vendor/bin/phpunit
 
-echo "== is_phpunit_cmd — 작은따옴표 안 메타문자 허용, 그 밖은 거부 =="
+echo "== is_phpunit_cmd — 따옴표 안 ;&|<> 허용(큰따옴표 안 \$(·백틱은 거부), 그 밖은 거부 =="
 check "작은따옴표 안 | 통과"            1 "$(ok "$P --filter 'SendBird|ChatView' tests/unit")"
 check "작은따옴표 밖 파이프 거부"        0 "$(ok "$P --filter 'A' | rm x")"
-check "큰따옴표 안 | 거부"               0 "$(ok "$P --filter \"A|B\"")"
+check "큰따옴표 안 | 통과"               1 "$(ok "$P --filter \"A|B\"")"
+check "큰따옴표 안 ; & 통과"             1 "$(ok "$P --filter \"A;B&C\" tests/unit")"
+check "큰따옴표 안 < > 통과"             1 "$(ok "$P --filter \"<A>\" tests/unit")"
 check "큰따옴표 안 \$( 거부"             0 "$(ok "$P --filter \"\$(id)\"")"
+check "큰따옴표 안 백틱 거부"            0 "$(ok "$P --filter \"\`id\`\" tests")"
+check "큰따옴표 닫힘 뒤 ; 거부"          0 "$(ok "$P --filter \"A\" ; rm x")"
+check "닫히지 않은 큰따옴표 거부"        0 "$(ok "$P --filter \"A|B tests/unit")"
+check "\$'…' 거부"                       0 "$(ok "$P --filter \$'A|B'")"
+check "\$'…' 안 \\' 로 숨긴 ; 거부"      0 "$(ok "$P \$'\\' \" ' ; echo INJECTED #\"")"
+check "큰따옴표 안 \$' 는 리터럴 — 통과" 1 "$(ok "$P --filter \"\$'A'\" tests/unit")"
 check "작은따옴표 안 \$( 는 리터럴 — 통과" 1 "$(ok "$P --filter '\$(id)'")"
 check "\\' 는 따옴표가 아님 — 숨은 ; 거부" 0 "$(ok "$P \\' ; rm x ; \\'")"
 check "큰따옴표 안 ' 는 리터럴 — 숨은 ; 거부" 0 "$(ok "$P \"'\" ; rm x ; \"'\"")"

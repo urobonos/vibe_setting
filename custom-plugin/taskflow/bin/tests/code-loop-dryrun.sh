@@ -810,6 +810,41 @@ rm -f "$WT_REG/reg.calls"; reset; rc=$(runit T_WT="$WT_REG" T_SPECNOTE='MUTATION
 check "변이 설명문 — 해석 불가로 재보고" 1 "$([ "$(grep -c "변이 조각 '(삭제)' 는 설명문이다" "$TMP/out.txt")" -ge 1 ] && echo 1 || echo 0)"
 check "REGRESSION 줄 없음 — 게이트 안 돈다" 0 "$(grep -c '\[reg-' "$TMP/out.txt")"
 
+echo "== AT2. 셸 회귀 게이트 fail-closed — 해석 불가·실행 0 은 BROKEN 으로 멈춘다 · <run 디렉토리> 치환 · 큰따옴표 안 메타문자 (2026-11-12) =="
+rm -f "$WT_REG/reg.calls"; reset; rc=$(runit T_WT="$WT_REG" T_SPECNOTE='REGRESSION: vendor/bin/phpunit --filter <패턴> tests/unit' T_REV=CLEAN T_ADV=UPHELD)
+check "꺾쇠 — 종료 77" 77 "$rc"
+check "꺾쇠 — reg-01.md BROKEN" 1 "$(grep -c '^REGRESSION_RESULT: BROKEN' "$(d)/reg-01.md" 2>/dev/null)"
+check "꺾쇠 — 사유에 줄 원문" 1 "$(grep -c '^- `vendor/bin/phpunit --filter <패턴> tests/unit` — 꺾쇠 자리표시' "$(d)/reg-01.md")"
+check "꺾쇠 — BLOCKED.md" 1 "$(grep -c '^# 회귀 게이트 BROKEN' "$(d)/BLOCKED.md" 2>/dev/null)"
+check "꺾쇠 — GREEN 없음" 0 "$(grep -c 'GREEN' "$(d)/reg-01.md")"
+check "꺾쇠 — 아무것도 안 돈다" 0 "$(regc)"
+check "꺾쇠 — adv 없음" 0 "$(cnt 'adv-*.md')"
+RUN=$(basename "$(d)"); sed -i 's/--filter <패턴> //' "$ST/$RUN/00-spec.md"
+env T_WT="$WT_REG" T_REV=CLEAN T_ADV=UPHELD timeout "$RUN_TIMEOUT" bash "$SUT" --resume "$RUN" > "$TMP/out.txt" 2>&1; rc=$?
+check "BROKEN resume — spec 고친 뒤 완주" 0 "$rc"
+check "BROKEN resume — 판정 재사용 안 함(1회 실행)" 1 "$(regc)"
+check "BROKEN resume — reg-01.md GREEN" 1 "$(grep -c '^REGRESSION_RESULT: GREEN' "$ST/$RUN/reg-01.md")"
+check "BROKEN resume — dev 재진입 없음" 1 "$(cnt 'dev-*.md')"
+check "BROKEN resume — BLOCKED.md 제거" 0 "$([ -e "$ST/$RUN/BLOCKED.md" ] && echo 1 || echo 0)"
+rm -f "$WT_REG/reg.calls"; reset; rc=$(runit T_WT="$WT_REG" T_SPECNOTE='REGRESSION: OK (5 tests, 9 assertions)' T_REV=CLEAN T_ADV=UPHELD)
+check "설명문만 — 실행 0 은 BROKEN(77)" 77 "$rc"
+check "설명문만 — 사유" 1 "$(grep -c '돌릴 phpunit·pytest 명령이 0 개다' "$(d)/reg-01.md")"
+rm -f "$WT_REG/reg.calls"; reset; rc=$(runit T_WT="$WT_REG" T_SPECNOTE='REGRESSION: OK (5 tests, 9 assertions)\nREGRESSION: vendor/bin/phpunit tests/unit' T_REV=CLEAN T_ADV=UPHELD)
+check "설명문 + 명령 — 완주" 0 "$rc"
+check "설명문 + 명령 — 명령만 1회" 1 "$(regc)"
+check "설명문 + 명령 — 설명문은 건너뜀" 1 "$(grep -c '설명문 줄(phpunit·pytest 접두 없음) — 건너뜀' "$(d)/reg-01.md")"
+rm -f "$WT_REG/reg.calls"; reset; rc=$(runit T_WT="$WT_REG" T_SPECNOTE='REGRESSION: vendor/bin/phpunit --log-junit <run 디렉토리>/regression.xml tests/unit' T_REV=CLEAN T_ADV=UPHELD)
+check "<run 디렉토리> — 완주" 0 "$rc"
+check "<run 디렉토리> — 1회 실행" 1 "$(regc)"
+check "<run 디렉토리> — run 경로로 치환" 1 "$(grep -c -- "--log-junit .*/$(basename "$(d)")/regression.xml tests/unit" "$WT_REG/reg.calls")"
+check "<run 디렉토리> — 자리표시 잔존 0" 0 "$(grep -c '<run' "$WT_REG/reg.calls")"
+rm -f "$WT_REG/reg.calls"; reset; rc=$(runit T_WT="$WT_REG" T_SPECNOTE='REGRESSION: vendor/bin/phpunit --filter "FooTest|BarTest" tests/unit' T_REV=CLEAN T_ADV=UPHELD)
+check "큰따옴표 안 | — 완주" 0 "$rc"
+check "큰따옴표 안 | — 필터 그대로 실행" 1 "$(grep -cF -- '--filter FooTest|BarTest tests/unit' "$WT_REG/reg.calls")"
+rm -f "$WT_REG/reg.calls" "$WT_REG/pwned"; reset; rc=$(runit T_WT="$WT_REG" T_SPECNOTE='REGRESSION: vendor/bin/phpunit --filter "$(touch pwned)" tests/unit' T_REV=CLEAN T_ADV=UPHELD)
+check "큰따옴표 안 \$( — BROKEN(77)" 77 "$rc"
+check "큰따옴표 안 \$( — 실행 안 함" 0 "$([ -e "$WT_REG/pwned" ] && echo 1 || echo 0)"
+
 echo "== AT1. 직전 CLEAN + worktree 무변경 라운드는 리뷰어를 다시 부르지 않는다 · 코드가 바뀌면 부른다 (2026-10-26) =="
 # 회귀 호출 기록(reg.calls)이 worktree 지문을 바꾸지 않게 exclude 한 별도 worktree
 WT_RSKIP="$TMP/wt-rskip"; mkdir -p "$WT_RSKIP/vendor/bin"
