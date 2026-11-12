@@ -1,5 +1,6 @@
 # Private keys
 key/
+secrets/
 *.pem
 
 # Project-specific memory (contains per-project context)
