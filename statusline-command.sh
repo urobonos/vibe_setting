@@ -11,6 +11,7 @@ if [ -n "$input" ]; then
   total_in=$(echo "$input" | grep -o '"total_input_tokens":[0-9]*' | head -1 | grep -o '[0-9]*$')
   sid=$(echo "$input" | grep -o '"session_id":"[^"]*"' | head -1 | sed 's/"session_id":"//;s/"//')
   model_name=$(echo "$input" | grep -o '"display_name":"[^"]*"' | head -1 | sed 's/"display_name":"//;s/"//')
+  model_id=$(echo "$input" | grep -o '"model":{[^}]*' | grep -o '"id":"[^"]*"' | head -1 | sed 's/"id":"//;s/"//;s/\[.*//')
 fi
 
 [ -z "$cwd" ] && cwd=$(pwd)
@@ -60,7 +61,15 @@ if [ -n "$seven_day" ] || [ -n "$ctx" ]; then
   cx=${ctx:-0}; [ "$cx" -gt 99 ] 2>/dev/null && cx=99
   pct_combined=$(printf "%02d%02d" "$sd" "$cx")
   # 3번째 2자리 = autocompact 창 대비 사용률 (total_input_tokens*100/autoCompactWindow, 내림, 99 고정)
-  ac_window=$(grep -o '"autoCompactWindow":[[:space:]]*[0-9]*' "$HOME/.claude/settings.json" 2>/dev/null | grep -o '[0-9]*$')
+  # 창 = modelSettings 의 현재 모델 값(/autocompact 가 쓰는 곳) → 없으면 최상위 값. settings.json 은 2칸 들여쓰기 고정 서식이다
+  ac_window=$(awk -v mid="${model_id:-}" '
+    /^  "modelSettings"[[:space:]]*:/ { in_ms = 1; next }
+    in_ms && /^  [}]/ { in_ms = 0 }
+    in_ms && /^    "/ { key = $0; sub(/^    "/, "", key); sub(/".*/, "", key) }
+    in_ms && key == mid && /"autoCompactWindow"/ { value = $0; gsub(/[^0-9]/, "", value); model_window = value }
+    !in_ms && /^  "autoCompactWindow"/ { value = $0; gsub(/[^0-9]/, "", value); top_window = value }
+    END { print (model_window != "" ? model_window : top_window) }
+  ' "$HOME/.claude/settings.json" 2>/dev/null)
   if [ -n "$total_in" ] && [ -n "$ac_window" ] && [ "$ac_window" -gt 0 ] 2>/dev/null; then
     ac=$(( total_in * 100 / ac_window )); [ "$ac" -gt 99 ] && ac=99
     pct_combined="${pct_combined}$(printf "%02d" "$ac")"
