@@ -185,7 +185,7 @@ v_template_guard() {
     case "$FP" in
       */docs/specs/*|*/docs/*/specs/*) ;;
       *)
-        if _g '## 작성 정보' && ! _ge '(^\|[[:space:]]*개발언어|^개발언어[[:space:]]*:)'; then
+        if _g '## 작성 정보' && ! _ge '(^\|[[:space:]]*개발[[:space:]]*언어|^개발[[:space:]]*언어[[:space:]]*:)'; then
           MISSING_TECHSTACK=1
         fi
         ;;
@@ -394,6 +394,17 @@ v_verify_e2e() {
     */docs/working/*|*/docs/*/tasks/*-unified.md|*/docs/*/tasks/*/*-unified.md) ;;
     *) return 0 ;;
   esac
+  # backlog 메모는 e2e 검증 대상 산출물이 아니다 (frontmatter 가 status/severity 축).
+  case "$FP" in */docs/working/backlog/*) return 0 ;; esac
+  # e2e 5점은 실행 후 검증 단계 산출물이다. Status 단일 축(unified-template)이 실행 이전
+  # (초안·Analysis Complete·Plan Complete·NeedsDecision)인 문서는 변경이 아직 없는 분석·계획 문서라
+  # 면제한다. In Progress·Done·Partial 이거나 Status 라인이 없으면 그대로 강제(fail-safe) —
+  # Done 으로 전이하는 편집 시점에 5점이 검증된다. code-touched 마커(세션 축)와 직교하는 문서 축.
+  local _st
+  _st=$(grep -m1 -E '^Status[[:space:]]*[::]' <<< "$CONTENT")
+  if [[ "$_st" =~ ^Status[[:space:]]*[::][[:space:]]*(초안|Analysis[[:space:]]Complete|Plan[[:space:]]Complete|NeedsDecision)([[:space:]]|$) ]]; then
+    return 0
+  fi
 
   local GRANDFATHER=0
   [ -n "$CREATED" ] && [[ "$CREATED" < "2026-05-15" ]] && GRANDFATHER=1

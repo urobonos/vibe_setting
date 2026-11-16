@@ -409,6 +409,21 @@ PYEOF
     # `match_count`="0\n0" 이 되고 `-gt` 비교가 "integer expression expected" 로 죽는다. fallback 을
     # 붙이지 않는다.
     match_count=$(printf '%s\n' "$ci_matches" | grep -c .)
+    if [ "$match_count" -eq 0 ]; then
+      # 하이픈↔언더스코어 표기 차이(`hongcafe-global-docs` ↔ 실물 `hongcafe_global_docs`)는 -iname 이
+      # 못 잡는다. 양쪽을 `-`→`_` + 소문자로 정규화해 실재 디렉토리와만 대조한다 — 없는 product 를
+      # 만들어내지 않으므로 오탈자는 여전히 스킵된다. 후보가 여럿이면 아래 모호성 분기가 처리한다.
+      local _want _d _n
+      _want=$(printf '%s' "$product" | tr '[:upper:]-' '[:lower:]_')
+      ci_matches=""
+      for _d in "$DOCS_ROOT"/*/; do
+        [ -d "$_d" ] || continue
+        _n=$(basename "$_d")
+        [ "$(printf '%s' "$_n" | tr '[:upper:]-' '[:lower:]_')" = "$_want" ] && ci_matches+="${_d%/}"$'\n'
+      done
+      ci_matches="${ci_matches%$'\n'}"
+      match_count=$(printf '%s\n' "$ci_matches" | grep -c .)
+    fi
     if [ "$match_count" -gt 1 ]; then
       # **문자열 완전일치 우선** — 대소문자 무관 매칭이 여러 개라도, 그중
       # basename 이 `$product` 와 정확히 같은 게 있으면 모호하지 않다(진짜 정확 매칭). 없을 때만
