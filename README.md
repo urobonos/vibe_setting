@@ -55,7 +55,7 @@
 | 2 | `/taskflow:feasibility` | `tools:search-docset` 호출 → §타당성 검토에 공식 근거 인용 ≥ 1건 |
 | 3 | `/taskflow:plan` | §계획 채움 + `step-01~nn` 평면 파일 분해 + `Status: Plan Complete` 부착 |
 | 4 | `/taskflow:execute` | 구현 + 결정 escalation ladder(권한형 P1~P4 / 정보부족형 I1~I3) |
-| 5 | `/taskflow:verify` | e2e 5점 — env / 함수·클래스 정의 / DB 스키마 / 프로덕션 curl / mock |
+| 5 | `/taskflow:verify` | e2e 5점 — env / 함수·클래스 정의 / DB 스키마 / develop curl / mock |
 | 6 | `/taskflow:review` | Self-Critique 10항목 + cold 판정 1회 + `simplify` 보조 |
 | 7 | `/taskflow:deploy` | push·머지 **절차 안내만** (Claude 자동 실행 금지) |
 | 8 | `/taskflow:retro` | history.md + summary.md 기록 + working-lifecycle 호출 |

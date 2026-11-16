@@ -95,7 +95,7 @@ FINDINGS:
 ### 코드 변경 = verify + review 필수 체인 (2026-07-08)
 
 **코드 파일(php/js/ts/py/sql) 변경 작업은** ③.5 QA(외부문서 시) 이후 `Status: Done` 부착 **전에** 다음을 **필수 실행**한다 (선택 슬래시 → 필수 체인 승격 — "코드 생성 시 QA 전부 타게"):
-1. **`/taskflow:verify`** — e2e 5점(env / 함수·클래스 / DB 스키마 / 프로덕션 curl / mock). §검증 표 기록.
+1. **`/taskflow:verify`** — e2e 5점(env / 함수·클래스 / DB 스키마 / develop curl / mock). §검증 표 기록.
 2. **`/taskflow:review`** — cold 리뷰 루프(2인 병렬·C·H·M 0까지) + Self-Critique 보강 + simplify.
 
 - ③.5 comprehension-QA(변경분↔외부문서)는 **self-scoped 유지** — 외부문서 없으면 self-critique 와 중복이라 무조건화 대상 아님. 무조건화되는 것은 **verify + review**다.

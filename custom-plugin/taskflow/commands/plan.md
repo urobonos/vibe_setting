@@ -239,7 +239,7 @@ step: NN
 |--------|------|------|
 | 타당성 / 장기영향 / 재발방지 / SSOT | **부모 unified 1회** | 공통 — step 반복 = DRY 위반 |
 | QA(외부문서 대조, subagent) | **부모 unified 1회** (`execute.md` ③.5) | step마다 spawn = 토큰 N배. 전 변경분 1회가 정확 |
-| e2e 5점 (`/taskflow:verify`) | **부모 unified 1회** | step 은 부분기능 → 프로덕션 curl·DB 스키마 통합 검증 불가 |
+| e2e 5점 (`/taskflow:verify`) | **부모 unified 1회** | step 은 부분기능 → develop curl·DB 스키마 통합 검증 불가 |
 | Self-Critique / simplify (`/taskflow:review`) | **부모 unified 1회** | 통합 품질 리뷰 |
 | §분석(국소)·§계획(접근)·§QA(self-check)·§검증(국소동작) | **자식 step** | 경량·subagent 0. 이 step 자체 완결만 |
 

@@ -4,7 +4,7 @@
 
 | Hook | 검증 | 차단 강도 |
 |------|------|----------|
-| `doc-unified-check.sh V5` | **e2e 5점** (env / 함수·클래스 / DB 스키마 / 프로덕션 curl / mock) — working+unified 둘 다. **문서 생성기·마크다운처럼 축이 안 걸리는 작업도 통과하려면 "해당 없음 + 근거" 를 적어야 한다** (빈 칸은 안 봤다와 구분되지 않는다) | **exit 2** |
+| `doc-unified-check.sh V5` | **e2e 5점** (env / 함수·클래스 / DB 스키마 / develop curl / mock) — working+unified 둘 다. **문서 생성기·마크다운처럼 축이 안 걸리는 작업도 통과하려면 "해당 없음 + 근거" 를 적어야 한다** (빈 칸은 안 봤다와 구분되지 않는다) | **exit 2** |
 | `doc-unified-check.sh V2` | `## 참조 출처` + `[참조: ...]` ≥ 1건 | **exit 2** |
 | `doc-unified-check.sh V4` | unified 체크리스트 **존재 강제** — 하한 숫자는 적지 않는다 (hook 이 SSOT). 평면값이라 등급 스케일이 없다 (CLAUDE.md §4.3 "단계 고정, 등급 무관") | exit 2 |
 

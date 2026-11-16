@@ -408,7 +408,7 @@ v_verify_e2e() {
   _gie '(env\(|\.env|DOTENV|APP_ENV|환경 ?변수|환경 ?설정)' || fail_points+=("1. env/설정 키워드 누락 (env\\(|.env|DOTENV|APP_ENV|환경 변수)")
   _gie '(\bfunction\b|\bclass\b|public function|메서드|시그니처|signature)' || fail_points+=("2. 함수/클래스 시그니처 누락 (function|class|메서드)")
   _gie '(\bschema\b|\bmigration\b|\btable\b|ALTER|CREATE TABLE|DDL|스키마|마이그레이션|해당 없음)' || fail_points+=("3. DB 스키마 키워드 누락 (schema|migration|table|ALTER|스키마)")
-  _gie '(\bcurl\b|\bhttp\b|fetch|production|프로덕션|엔드포인트|endpoint)' || fail_points+=("4. 프로덕션 curl 키워드 누락 (curl|http|fetch|production|엔드포인트)")
+  _gie '(\bcurl\b|\bhttp\b|fetch|production|프로덕션|엔드포인트|endpoint)' || fail_points+=("4. develop curl 키워드 누락 (curl|http|fetch|production|엔드포인트)")
   _gie '(\bmock\b|\bstub\b|\bfake\b|모의|검증 모드)' || fail_points+=("5. mock 검증 분리 키워드 누락 (mock|stub|fake|모의)")
   local FAIL_COUNT=${#fail_points[@]}
 

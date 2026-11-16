@@ -57,7 +57,7 @@ CLAUDE.md·스킬·hook·커맨드 전체의 상위 원칙. 신규 룰은 충돌
 ### §4.1 코드 품질·산출물
 
 - **장기 관점 분석·계획·실행 (필수):** 분석 = 근본 원인·재발·인접 SSOT 영향 / 계획 = 재발 방지·SSOT 일관성 포함 / 실행 = 임시 우회·hardcode·주석 처리 금지. S = "장기 영향" 1줄, M·L = working/ 문서에 **장기 영향 / 재발 방지 / SSOT 일관성** 3섹션. §3 우회 통로 아님.
-- **Proactive Correction:** 오타만 즉시 수정. 문법·컨벤션·로직은 분석 후 승인.
+- **Proactive Correction:** 오타는 즉시 수정. 요청 범위 안의 개선(문법·컨벤션·로직)은 반영 후 Before/After 보고, 요청 범위 밖 변경은 분석 후 승인.
 - **Readability · Validation ("No Test, No Merge"):** `rules/code-gate.md`.
 - **Persistence (필수):** 완료 시 `~/.claude/docs/{product}/tasks/history.md` + `YYYYMMDD/summary.md` 기록.
 - **타당성 검토 (필수):** 설계·라이브러리·아키텍처·API·보안 결정 = "타당성 검토" 섹션 + `tools:search-docset` 근거. SSOT `/taskflow:feasibility`.

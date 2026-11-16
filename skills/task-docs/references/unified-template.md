@@ -258,7 +258,7 @@ ISS: {이 세션이 고치는 번호 — 예: ISS-137 ISS-162} | 없음
 | 1 | env / 설정 | - | - |
 | 2 | 함수/클래스 시그니처 | - | - |
 | 3 | DB 스키마 | - | - |
-| 4 | 프로덕션 curl | - | - |
+| 4 | develop curl | - | - |
 | 5 | mock 검증 분리 | - | - |
 
 > `doc-unified-check.sh V5` — 5건 모두 PASS 시 통과, 일부 FAIL 시 exit 2.

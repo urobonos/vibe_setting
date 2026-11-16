@@ -1,5 +1,5 @@
 ---
-description: e2e 5점 검증 진입 — env / 함수·클래스 정의 / DB 스키마 / 프로덕션 curl / mock 검증. `backend:php8` §"e2e 검증" SSOT 기반.
+description: e2e 5점 검증 진입 — env / 함수·클래스 정의 / DB 스키마 / develop curl / mock 검증. `backend:php8` §"e2e 검증" SSOT 기반.
 allowed-tools: Bash, Edit, Write, Read, Glob, Grep, Skill, Agent
 argument-hint: "[작업명]  # 생략 시 진행 중 working/ 문서 식별"
 ---
@@ -23,8 +23,8 @@ e2e 5점 검증 진입 — 코드 수정 완료 판단을 위한 환경/스키�
 | 1 | env / 설정 | `grep -E "env\(|\.env|DOTENV"` | 환경 변수 정의 + 로드 경로 확인 |
 | 2 | 함수·클래스 시그니처 | `grep -E "^(function|class|public function)"` | 신규/수정 시그니처 정의 + 호출부 정합 |
 | 3 | DB 스키마 | `grep -E "schema\|migration\|table\|ALTER"` | 마이그레이션 적용 + Entity·Model·Repository 정합 |
-| 4 | 프로덕션 curl | `curl -i` 또는 실제 엔드포인트 호출 | HTTP 200/201 + 응답 페이로드 검증 |
-| 5 | mock 검증 분리 | mock/stub/fake 식별 키워드 + 프로덕션 데이터 비교 | mock 결과 ≠ 프로덕션 결과 분리 확인 |
+| 4 | develop curl | develop 엔드포인트 `curl -i` 또는 실호출 (stg/prd 재실행 = 환경 고유 요인 의심 시만 · prd 최후 수단) | HTTP 200/201 + 응답 페이로드 검증 |
+| 5 | mock 검증 분리 | mock/stub/fake 식별 키워드 + 실데이터(develop) 비교 | mock 결과 ≠ 실호출 결과 분리 확인 |
 
 ## 동작 3단계
 
@@ -68,7 +68,7 @@ e2e 5점 검증 진입 — 코드 수정 완료 판단을 위한 환경/스키�
 
 ## §3 Checkpoint 우선 적용
 
-- `curl` 프로덕션 호출 = 외부 시스템 연동 (Checkpoint 매칭). 단 read-only (GET) 는 자동 진행, write (POST/PUT/DELETE) 는 사용자 명시 승인 필수.
+- `curl` 실호출(기본 develop · prd 는 최후 수단) = 외부 시스템 연동 (Checkpoint 매칭). 단 read-only (GET) 는 자동 진행, write (POST/PUT/DELETE) 는 사용자 명시 승인 필수.
 - 프로덕션 DB 직접 쿼리 = §3 매칭 — 사용자 승인 후 진행.
 
 **worktree 적용 (CLAUDE.md §4.3 (a)):** 검증 자체는 read-only (curl·SELECT·mock 비교). 검증 실패 후 fix 동반 시 §실행 단계로 진입 → worktree 강제.
