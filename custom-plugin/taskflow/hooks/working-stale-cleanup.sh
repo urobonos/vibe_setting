@@ -69,33 +69,25 @@ if [ "$WT_CLEANED" -gt 0 ]; then
   echo "[working-stale-cleanup] ${WT_CLEANED}건 빈 worktree 폴더 정리" >&2
 fi
 
-# §D) 잔존 worktree 감지 (read-only 보고 — 제거는 Claude 자동 §4.3 f)
-# 병합완료(merged + ahead 0) wip worktree = 정착 후 git worktree remove 누락 후보.
-# 전부 2>/dev/null 가드 + exit 0 비차단. 크로스-레포(BE production / harness vibe_setting 등)
-# target 분기는 main worktree(worktree list 첫 줄)의 현재 브랜치로 근사 — 보고 전용이라 오라벨 무해.
-LEFTOVER=0
-MERGED_DONE=0
-if [ -d "$WORKTREES_DIR" ]; then
-  for wt_dir in "$WORKTREES_DIR"/*/; do
-    [ -d "$wt_dir" ] || continue
-    git -C "$wt_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 || continue
-    wt_branch=$(git -C "$wt_dir" rev-parse --abbrev-ref HEAD 2>/dev/null)
-    [ -z "$wt_branch" ] && continue
-    main_wt=$(git -C "$wt_dir" worktree list 2>/dev/null | awk 'NR==1{print $1}')
-    [ -z "$main_wt" ] && continue
-    target=$(git -C "$main_wt" rev-parse --abbrev-ref HEAD 2>/dev/null)
-    [ -z "$target" ] && continue
-    ahead=$(git -C "$main_wt" rev-list --count "${target}..${wt_branch}" 2>/dev/null)
-    is_merged=$(git -C "$main_wt" branch --merged "$target" --list "$wt_branch" 2>/dev/null)
-    LEFTOVER=$((LEFTOVER + 1))
-    if [ -n "$is_merged" ] && [ "${ahead:-1}" = "0" ]; then
-      MERGED_DONE=$((MERGED_DONE + 1))
-      echo "[working-stale-cleanup] 정리 후보(병합완료): $(basename "$wt_dir") [$wt_branch] → Claude 자동(§4.3 f, 개별 호출 / branch -D 는 wip/* 면제): git -C \"$main_wt\" worktree remove \"$wt_dir\" ; git -C \"$main_wt\" branch -D \"$wt_branch\"" >&2
-    fi
-  done
-fi
-if [ "$LEFTOVER" -gt 0 ]; then
-  echo "[working-stale-cleanup] 잔존 worktree ${LEFTOVER}건 (병합완료 정리후보 ${MERGED_DONE}건) — 제거는 Claude 자동(§4.3 f)" >&2
+# §D) 잔존 worktree 감지 (read-only 보고 — 판정은 bin/worktree-gc.sh dry-run 한 곳에서만)
+# `merged + ahead 0` 하나로는 "정착 끝"과 "갓 만들어 아직 커밋 전"이 구분되지 않는다. 판정 기준(나이·미커밋·
+# code-loop run·발행 요청서 소유)과 제외 사유 집계는 worktree-gc.sh 가 SSOT. 실제 제거는 그 스크립트 --apply 만.
+# 이 hook 은 제거 명령을 안내하지 않는다. 실패해도 비차단(exit 0).
+GC_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" 2>/dev/null && pwd)/worktree-gc.sh"
+# 판정은 worktree 수에 비례해 분 단위라 SessionStart timeout(10s) 안에 못 끝난다 — 백그라운드로 다음 회차용
+# 캐시를 갱신하고, 이번 회차는 직전 캐시만 보고한다.
+GC_CACHE="$HOME/.claude/state/worktree-gc.last.tsv"
+if [ -f "$GC_SH" ]; then
+  mkdir -p "$(dirname "$GC_CACHE")" 2>/dev/null
+  gc_out=$(cat "$GC_CACHE" 2>/dev/null)
+  ( bash "$GC_SH" >"$GC_CACHE.tmp" 2>/dev/null && mv "$GC_CACHE.tmp" "$GC_CACHE" ) </dev/null >/dev/null 2>&1 &
+  disown 2>/dev/null
+  gc_cand=$(printf '%s\n' "$gc_out" | awk -F'\t' '$1=="CANDIDATE"{printf "%s [%s]; ", $3, $4}')
+  gc_sum=$(printf '%s\n' "$gc_out" | awk -F'\t' '$1=="SUMMARY"{for(i=2;i<=NF;i++) printf " %s", $i}')
+  if [ -n "$gc_cand" ]; then
+    echo "[working-stale-cleanup] worktree 정리 후보(병합완료·미커밋0·비소유·48h+): ${gc_cand}— 제거 = bash \"$GC_SH\" --apply (사용자 승인 후)" >&2
+  fi
+  [ -n "$gc_sum" ] && echo "[working-stale-cleanup] worktree 판정:${gc_sum}" >&2
 fi
 
 exit 0
