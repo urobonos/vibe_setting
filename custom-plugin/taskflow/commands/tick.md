@@ -141,6 +141,7 @@ working_scan all | awk -F'\t' -v t="$TASK" '$4==t && $6==0 {print $1}'   # unifi
 | `In Progress` | `/taskflow:auto` (다음 step) | 이어감 |
 | `NeedsDecision` | **skip** | 사용자 판단 대기 — 결정 입력 전 재잡이 금지(무한 방지). 결정 후 `In Progress` 복귀 시 재개 |
 | **모든 step `ReadyToMerge`** | **skip** | step 머지 대기 (control→/save 또는 watch 자동 해소) |
+| `Parked` | **skip** | 사용자가 의도적으로 세워둔 작업 — 키워드가 없으면 `-`(분석부터)로 떨어져 재분석·덮어쓰기된다. 사용자가 상태를 바꿔야 재개 |
 | `Done` | **skip** | 종결 |
 
 ## 2-bis단계 — step 하강 (working-scan)

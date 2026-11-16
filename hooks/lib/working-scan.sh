@@ -16,7 +16,7 @@
 # 출력 (TSV, 문서 1개당 1줄):
 #   파일경로 \t date(YYYY-MM-DD) \t product \t 작업명 \t status \t is_step(0|1)
 #   - status  = 문서 첫 '^Status:'(unified) / '^상태:'(step frontmatter) 라인의 **첫 상태 키워드**
-#               (Plan Complete/In Progress/ReadyToMerge/NeedsDecision/Pending/Partial/Done/초안 등).
+#               (Plan Complete/In Progress/ReadyToMerge/NeedsDecision/Pending/Partial/Parked/Done/초안 등).
 #               '상태: Partial (부연…)' → 'Partial'. 없으면 '-'.
 #   - is_step = 1(파일명 '-step-NN-') / 0(unified)
 #   - product = docs/{product}/ 디렉토리 prefix 매칭(가장 긴 것 우선). filter 지정 시 그 product 만.
@@ -47,7 +47,7 @@ working_scan() {
     BEGIN {
       np=split(products, P, " ")
       # 상태 키워드 — 실제 status 값이 부연보다 앞서 매칭되도록 두 단어형·특이형을 앞에 둔다
-      nk=split("Plan Complete|Analysis Complete|In Progress|ReadyToMerge|NeedsDecision|Pending|Partial|Done|초안|완료|폐기|Abandoned", KW, "|")
+      nk=split("Plan Complete|Analysis Complete|In Progress|ReadyToMerge|NeedsDecision|Pending|Partial|Parked|Done|초안|완료|폐기|Abandoned", KW, "|")
     }
     FILENAME != seen {
       emit()
@@ -108,7 +108,7 @@ working_rejections() {
 #             같은 slug 에 sid 가 여럿이면 active 를 우선 채택(하나라도 살아있으면 점유 중).
 #
 # 제외 상태 = NeedsDecision(사용자 판단 대기) · Done/완료/폐기/Abandoned(종결) ·
-#   Partial(사용자 마감분) · ReadyToMerge(watch B 트랙 소관). 남는 건 In Progress·Pending·
+#   Partial(사용자 마감분) · Parked(사용자가 의도적으로 세워둔 작업) · ReadyToMerge(watch B 트랙 소관). 남는 건 In Progress·Pending·
 #   Plan Complete·Analysis Complete·초안·무상태(-) 뿐이라 "누가 진행했어야 하는데 멈춘 것"만 남는다.
 #   이 제외가 없으면 완료·보류·결정대기 상태가 매 iteration 정체로 잡혀 노이즈가 신호를 덮는다.
 #
@@ -186,7 +186,7 @@ working_stalled() {
     {
       path = $1; prod = $3; task = $4; status = $5; is_step = $6
       if (status == "NeedsDecision" || status == "Done" || status == "완료" ||
-          status == "폐기" || status == "Abandoned" || status == "Partial" ||
+          status == "폐기" || status == "Abandoned" || status == "Partial" || status == "Parked" ||
           status == "ReadyToMerge") next
 
       slug = task

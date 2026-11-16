@@ -77,20 +77,22 @@ EOF
 # 결과 인덱스: $1 = "" (라인 시작 |), $2 = slug, $3 = product, $4 = sid, $5 = started,
 #              $6 = last_update, $7 = status, $8 = cwd, $9 = working_file, $10 = "" (라인 끝 |)
 REGISTRY_FS='[[:space:]]*\\|[[:space:]]*'
+# 데이터 행 판정: 구분자 행(`|------|-----|`)만 제외한다 — slug·product 두 칸이 모두 대시일 때.
+#   slug 하나만 보면 slug `-` 인 실제 행이 add dedup·release 에서 통째로 빠져 누적·미정리된다.
 
 registry_find() {
   local slug
   slug="$(registry_sanitize "$1")"
   registry_init_if_missing
   awk -v slug="$slug" -F"$REGISTRY_FS" '
-    /^\|/ && $2 != "slug" && $2 !~ /^-+$/ && $2 == slug { print }
+    /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug { print }
   ' "$REGISTRY_PATH" 2>/dev/null
 }
 
 registry_list_active() {
   registry_init_if_missing
   awk -F"$REGISTRY_FS" '
-    /^\|/ && $2 != "slug" && $2 !~ /^-+$/ && $7 == "active" { print }
+    /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $7 == "active" { print }
   ' "$REGISTRY_PATH" 2>/dev/null
 }
 
@@ -101,7 +103,7 @@ registry_remove() {
   registry_init_if_missing
   registry_lock_acquire || return 1
   awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
-    /^\|/ && $2 != "slug" && $2 !~ /^-+$/ && $2 == slug && $4 == sid { next }
+    /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug && $4 == sid { next }
     { print }
   ' "$REGISTRY_PATH" >"$REGISTRY_PATH.tmp" && mv "$REGISTRY_PATH.tmp" "$REGISTRY_PATH"
   registry_lock_release
@@ -119,6 +121,7 @@ registry_add() {
   started="$now"
 
   [ -z "$slug" ] && { echo "[registry-utils] slug empty" >&2; return 1; }
+  [[ "$slug" =~ ^-+$ ]] && { echo "[registry-utils] slug 가 대시뿐 — 구분자 행과 구별 불가: $slug" >&2; return 1; }
   [ -z "$sid" ] && { echo "[registry-utils] sid empty" >&2; return 1; }
 
   registry_init_if_missing
@@ -127,7 +130,7 @@ registry_add() {
   # 동일 slug+sid 존재 시 = update (started 보존, last_update 갱신)
   local existing
   existing="$(awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
-    /^\|/ && $2 != "slug" && $2 !~ /^-+$/ && $2 == slug && $4 == sid { print $5; exit }
+    /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug && $4 == sid { print $5; exit }
   ' "$REGISTRY_PATH" 2>/dev/null)"
 
   if [ -n "$existing" ]; then
@@ -135,7 +138,7 @@ registry_add() {
   fi
 
   awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
-    /^\|/ && $2 != "slug" && $2 !~ /^-+$/ && $2 == slug && $4 == sid { next }
+    /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug && $4 == sid { next }
     { print }
   ' "$REGISTRY_PATH" >"$REGISTRY_PATH.tmp"
   printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' \
@@ -151,7 +154,7 @@ registry_add() {
 # registry_find(확인) → registry_add(점유) 분리로 인한 TOCTOU race 를 차단한다.
 # 병렬 워커(tick-team)가 동시에 같은 slug 를 잡는 것을 원천 방지한다.
 #   registry_claim <slug> <product> <sid> <cwd> <working_file>
-#   stdout: CLAIMED:<slug> (신규 점유) / ALREADY:<sid> (본인 재claim) / TAKEN:<other_sid> (타 sid 점유) / ERR:<사유>
+#   stdout: CLAIMED:<slug> (신규 점유) / ALREADY:<sid> (본인 재claim) / TAKEN:<other_sid> (타 sid 점유 — 같은 slug 또는 부모 task·자식 step 관계) / ERR:<사유>
 registry_claim() {
   local slug product sid cwd_val wfile now started other existing_started
   slug="$(registry_sanitize "$1")"
@@ -161,6 +164,7 @@ registry_claim() {
   wfile="$(registry_sanitize "$5")"
   now="$(date +'%Y-%m-%d %H:%M')"
   [ -z "$slug" ] && { echo "ERR:slug-empty"; return 1; }
+  [[ "$slug" =~ ^-+$ ]] && { echo "ERR:slug-dash-only"; return 1; }
   [ -z "$sid" ]  && { echo "ERR:sid-empty"; return 1; }
 
   registry_init_if_missing
@@ -168,12 +172,26 @@ registry_claim() {
 
   # ── lock 구간: 확인 + add 원자 ──
   other=$(awk -v slug="$slug" -F"$REGISTRY_FS" '
-    /^\|/ && $2!="slug" && $2!~/^-+$/ && $2==slug && $7=="active" { print $4; exit }
+    /^\|/ && $2!="slug" && !($2~/^-+$/ && $3~/^-+$/) && $2==slug && $7=="active" { print $4; exit }
   ' "$REGISTRY_PATH" 2>/dev/null)
 
   if [ -n "$other" ]; then
     registry_lock_release
     [ "$other" = "$sid" ] && { echo "ALREADY:$sid"; return 0; }
+    echo "TAKEN:$other"; return 3
+  fi
+
+  # 입도가 다른 점유 — step slug(`{작업명}-step-NN`) 와 task slug(`{작업명}`) 는 같은 작업의 두 입도다.
+  #   문자열 일치만 보면 task 를 점유한 세션과 그 step 을 잡는 세션이 서로를 못 봐 중복 착수한다.
+  #   부모/자식 관계(어느 쪽이든)에 타 sid 의 active 점유가 있으면 막는다. 본인 점유는 막지 않는다.
+  other=$(awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
+    function parent(s) { return match(s, /-step-[0-9]+(-|$)/) ? substr(s, 1, RSTART - 1) : "" }
+    /^\|/ && $2!="slug" && !($2~/^-+$/ && $3~/^-+$/) && $7=="active" && $4!=sid {
+      if ((parent(slug) != "" && parent(slug) == $2) || (parent($2) != "" && parent($2) == slug)) { print $4; exit }
+    }
+  ' "$REGISTRY_PATH" 2>/dev/null)
+  if [ -n "$other" ]; then
+    registry_lock_release
     echo "TAKEN:$other"; return 3
   fi
 
@@ -185,7 +203,7 @@ registry_claim() {
   [ -n "$existing_started" ] && started="$existing_started"
 
   awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
-    /^\|/ && $2!="slug" && $2!~/^-+$/ && $2==slug && $4==sid { next }
+    /^\|/ && $2!="slug" && !($2~/^-+$/ && $3~/^-+$/) && $2==slug && $4==sid { next }
     { print }
   ' "$REGISTRY_PATH" >"$REGISTRY_PATH.tmp"
   printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' \
@@ -210,7 +228,7 @@ registry_update() {
 
   # printf 명시 출력 — OFS+빈 $1/$NF 로 인한 라인 양끝 공백 회피
   awk -v slug="$slug" -v sid="$sid" -v status="$status" -v now="$now" -F"$REGISTRY_FS" '
-    /^\|/ && $2 != "slug" && $2 !~ /^-+$/ && $2 == slug && $4 == sid {
+    /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug && $4 == sid {
       printf "| %s | %s | %s | %s | %s | %s | %s | %s |\n", $2, $3, $4, $5, now, status, $8, $9
       next
     }
@@ -280,7 +298,7 @@ registry_release_session() {
 
   # 본 sid 의 active entry slug 목록 (sid = $4, status = $7)
   slugs="$(awk -F"$REGISTRY_FS" -v sid="$sid" '
-    /^\|/ && $2!="slug" && $2!~/^-+$/ && $4==sid && $7=="active" { print $2 }
+    /^\|/ && $2!="slug" && !($2~/^-+$/ && $3~/^-+$/) && $4==sid && $7=="active" { print $2 }
   ' "$REGISTRY_PATH" 2>/dev/null)"
 
   if [ -z "$slugs" ]; then
