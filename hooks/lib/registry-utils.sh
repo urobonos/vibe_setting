@@ -48,7 +48,8 @@ registry_lock_release() {
 }
 
 registry_sanitize() {
-  printf '%s' "$1" | tr -cd '[:alnum:]/_:.-' | tr -s ' '
+  # tr 은 바이트 단위다 — \200-\377 을 허용해야 UTF-8 한글 작업명이 slug·path 에 남는다
+  printf '%s' "$1" | LC_ALL=C tr -cd '[:alnum:]/_:.\200-\377-'
 }
 
 registry_init_if_missing() {
