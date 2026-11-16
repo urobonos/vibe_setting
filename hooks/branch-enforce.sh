@@ -89,9 +89,34 @@ _be_build_clauses() {
         gsub(/["'"'"']/, "", d)
         delim = d                              # 도입부 줄 자체는 검사 대상으로 남긴다
       }
-      n = split(line, parts, /[;|&()]/)
-      for (i = 1; i <= n; i++) if (parts[i] != "") print parts[i]
+      # 경계 `; | & ( )` 분리 — 인용부호 안의 괄호는 경계가 아니다(`echo "(git push)"` · `grep "(git merge main)"` 는 명령이 아니다).
+      #   예외: 큰따옴표 안 `$(` 는 실행되므로 그 괄호쌍은 경계로 남긴다. `; | &` 는 인용부호 안에서도 경계로 유지한다(느슨해지지 않는 쪽).
+      #   인용 상태는 줄마다 초기화한다 — 짝 없는 `'"'"'` (주석의 it'"'"'s)가 뒤 줄의 괄호를 가려 FN 이 되는 것보다 FP 가 낫다.
+      q = ""; dq = 0; cur = ""
+      L = length(line)
+      for (k = 1; k <= L; k++) {
+        c = substr(line, k, 1)
+        if (c == "\\" && q != SQ) { cur = cur c substr(line, k + 1, 1); k++; continue }
+        if (q == SQ) {
+          if (c == SQ) q = ""
+          if (c == ";" || c == "|" || c == "&") { if (cur != "") print cur; cur = ""; continue }
+          cur = cur c; continue
+        }
+        if (q == DQ) {
+          if (c == DQ) { q = ""; cur = cur c; continue }
+          if ((c == "(" && substr(line, k - 1, 1) == "$") || (c == ")" && dq > 0) || c == ";" || c == "|" || c == "&") {
+            if (c == "(") dq++; else if (c == ")") dq--
+            if (cur != "") print cur; cur = ""; continue
+          }
+          cur = cur c; continue
+        }
+        if (c == SQ || c == DQ) { q = c; cur = cur c; continue }
+        if (index(";|&()", c) > 0) { if (cur != "") print cur; cur = ""; continue }
+        cur = cur c
+      }
+      if (cur != "") print cur
     }
+    BEGIN { SQ = sprintf("%c", 39); DQ = sprintf("%c", 34) }
   ')
 }
 

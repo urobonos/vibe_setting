@@ -24,9 +24,13 @@
    - 쓰기 리다이렉트 대상이 /dev/ · fd(&) 면 무해, 실제 파일이면 대상이다. 입력 리다이렉트(< << <<<)의 피연산자는 읽는 쪽이라 대상이 아니다.
    - git 은 MUT 가 아니다 — git show · log · diff 같은 읽기 명령은 쓰기 리다이렉트가 없으면 통과한다(git 은 branch-enforce 소관).
 
+3. cd 추적 — `cd 절대경로 &&` 뒤의 상대 대상은 그 경로 기준으로 잇는다. `&&` 가 아닌 연산자(; | || & ( ))를 만나면 원래 cwd 로 돌아간다
+   (cd 실패 · 서브셸 · 파이프라인에서는 뒤 명령이 원래 cwd 에서 돌 수 있다). 위치를 알 수 없는 cd 뒤의 상대 대상은 미해석으로 막는다.
+
 잔여 누수(추적 안 함 — Claude 가 쓰지 않는 꼴 + 다층 방어): `>& file` · 옵션이 끼인 xargs(-0 · -I) rm · timeout ·
   셸이 읽는 문자열 인자(bash -c '…' · eval '…') · 예약어 뒤 명령(do · then · else · if · while · { · ! · time 뒤의 rm —
-  예약어가 명령 자리를 먹는다) · cd 뒤 상대 경로(hook cwd 기준으로 푼다).
+  예약어가 명령 자리를 먹는다).
+변수는 전개하지 않는다 — `$VAR` 대상은 미해석으로 막는다(read · 조건부 대입으로 값이 달라질 수 있어 정적으로 믿지 않는다).
 잔여 오탐: cp · mv 의 원본 인자도 대상으로 센다.
 """
 import json
@@ -51,6 +55,25 @@ PLACE = '$S'
 
 class Unbalanced(ValueError):
     pass
+
+
+PUNCT_RE = re.compile(r'&>>|&>|>>|>\||>&|<&|<<<|<<|&&|\|\||\|&|[;()|&<>]')
+
+
+def split_ops(toks):
+    """punctuation_chars 는 이어 붙은 연산자 글자를 한 토큰으로 묶는다(`);` · `)&&` · `;(`).
+    그대로 두면 OPS 에 없어 다음 명령이 명령 자리로 읽히지 않는다 — 연산자 단위로 쪼갠다."""
+    res = []
+    for t in toks:
+        if t and not t.strip(';()|&<>'):
+            res.extend(PUNCT_RE.findall(t))
+        else:
+            res.append(t)
+    return res
+
+
+def is_abs(t):
+    return t.startswith(('/', '~')) or re.match(r'^[A-Za-z]:[\\/]', t) is not None
 
 
 def out(hit, targets, unres):
@@ -225,7 +248,7 @@ def runs_shell(line):
         lx = shlex.shlex(line, posix=True, punctuation_chars=True)
         lx.whitespace_split = True
         lx.commenters = ''
-        toks = list(lx)
+        toks = split_ops(list(lx))
     except ValueError:
         return True
     at_cmd = True
@@ -365,7 +388,7 @@ def main():
         lx = shlex.shlex(flat, posix=True, punctuation_chars=True)
         lx.whitespace_split = True
         lx.commenters = ''
-        toks = list(lx)
+        toks = split_ops(list(lx))
     except (ValueError, RecursionError):
         out(True, [], True)
     hit = False
@@ -375,6 +398,20 @@ def main():
     unres = False
     skip = False
     targets = []
+    cd_base = None                      # `cd 절대경로 &&` 가 확정한 기준 디렉토리
+    cd_lost = False                     # 위치를 알 수 없는 cd 이후
+
+    def add_target(t):
+        nonlocal unres
+        if is_abs(t) or '$' in t:
+            targets.append(t)
+        elif cd_base is not None:
+            targets.append(cd_base.rstrip('/') + '/' + t)
+        elif cd_lost:
+            unres = True
+        else:
+            targets.append(t)
+
     for i, t in enumerate(toks):
         if skip:
             skip = False
@@ -392,7 +429,7 @@ def main():
                 continue
             hit = True
             if tgt:
-                targets.append(tgt)
+                add_target(tgt)
                 skip = True
             else:
                 unres = True            # 끝에 붙은 리다이렉트 — 대상 미상
@@ -403,9 +440,25 @@ def main():
             at_cmd = True
             cur_mut = False
             need_tgt = False
+            if t != '&&':
+                cd_base = None
+                cd_lost = False
             continue
         if at_cmd:
             if re.match(r'^\w+=', t):
+                continue
+            if t == 'cd':
+                j = i + 1
+                while j < len(toks) and toks[j].startswith('-') and toks[j] != '-':
+                    j += 1
+                arg = toks[j] if j < len(toks) else ''
+                chained = j + 1 < len(toks) and toks[j + 1] == '&&'
+                if chained and '$' not in arg and (is_abs(arg) or (cd_base is not None and arg and arg != '-')):
+                    cd_base = arg if is_abs(arg) else cd_base.rstrip('/') + '/' + arg
+                else:
+                    cd_base = None
+                    cd_lost = True
+                at_cmd = False
                 continue
             if t in MUT:
                 hit = True
@@ -424,7 +477,7 @@ def main():
         if cur_mut:
             if t == '--' or t.startswith('-'):
                 continue
-            targets.append(t)
+            add_target(t)
             need_tgt = False
     if need_tgt:
         unres = True

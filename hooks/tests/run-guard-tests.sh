@@ -191,6 +191,18 @@ CASES=(
   "2|f|if true; then ( git push ); fi"
   "2|f|echo \$(git push)"
   "2|m|( git cherry-pick abc )"
+  # ── F-B 대조: 인용부호 안 괄호는 절 경계가 아니다 (오탐 — 통과해야 한다) ──
+  "0|f|echo \"(git push)\""
+  "0|f|echo '(git push)'"
+  "0|f|grep -rn '(git merge main)' docs/"
+  "0|f|git commit -m \"fix(x): (git merge main) 오탐 수정\""
+  "0|f|echo \"a (git push) b\""
+  # 괄호 밖 실제 명령은 여전히 차단
+  "2|f|echo \"x\" && (git push)"
+  # 연산자가 이어 붙은 토큰(`);` `)&&` `;(`) 뒤의 명령 — shlex 가 한 토큰으로 묶어 절 경계를 잃던 형태
+  "2|f|(true); git push"
+  "2|f|(true)&& git merge main"
+  "2|f|x;(git push)"
   # ── F-C: heredoc **뒤에 오는 절**도 검사 대상 ──
   "2|f|cat <<EOF > /tmp/f
 hello
@@ -277,10 +289,10 @@ for mode in normal degraded; do
   bash_payload "$GC -F- <<'EOF'
 feat(hooks): heredoc 커밋 제목
 
-본문에서 git checkout main 정책을 서술한다.
+git checkout main 정책을 서술한다.
+git merge main 도 같다.
 EOF" "$TMP/repo_master"
-  run_hook git-quality-gate.sh "$mode" "$TMP/repo_master"; check "[$mode] heredoc 커밋(본문에 정책 서술)" 0 $?
-
+  run_hook git-quality-gate.sh "$mode" "$TMP/repo_master"; check "[$mode] heredoc 커밋(본문 줄이 git 명령으로 시작 — 절머리 형태)" 0 $?
   bash_payload "git status" "$TMP/repo_master"
   run_hook git-quality-gate.sh "$mode" "$TMP/repo_master"; check "[$mode] 비커밋 명령" 0 $?
 
@@ -1809,6 +1821,35 @@ echo x > src.txt'
     l_case "[L-24] 줄 잇기 rm" 2 'rm \
 src.txt'
     l_case "[L-25] 변수 경로 쓰기는 미해석으로 막는다" 2 'D=/tmp/x; echo x > $D/src.txt'
+    # 커밋 메시지 heredoc 본문의 비교·화살표·fd 복제 글자 — 리다이렉트가 아니다(통과), 같은 명령 뒤의 실제 쓰기는 막는다
+    l_case "[L-26] 커밋 메시지 heredoc 본문의 >= · -> · 2>&1" 0 "git commit -F - <<'EOF'
+feat(x): 제목
+
+- 수정 대상 >= 1건 -> 진입, 로그는 2>&1 로 합친다
+EOF"
+    l_case "[L-27] 따옴표 없는 구분자 heredoc 본문의 >= " 0 "git commit -F - <<EOF
+feat(x): 제목
+
+- 수정 대상 >= 1건
+EOF"
+    l_case "[L-28] 커밋 heredoc 뒤에 오는 실제 리다이렉트는 막는다" 2 "git commit -F - <<'EOF'
+feat(x): 제목
+
+- 수정 대상 >= 1건
+EOF
+echo x > src.txt"
+    # cd 추적 — `cd 절대경로 &&` 만 기준 디렉토리를 바꾼다
+    l_case "[L-29] cd 면제경로 && 상대 리다이렉트" 0 'cd /tmp/claude_x && printf a > b.md'
+    l_case "[L-30] cd 면제경로 && 상대 rm" 0 'cd /tmp/claude_x && rm b.md'
+    l_case "[L-31] cd 면제경로 ; 상대 리다이렉트 — ; 는 cd 실패 시에도 뒤가 돈다(원래 cwd 기준)" 2 'cd /tmp/claude_x; printf a > src.txt'
+    l_case "[L-32] cd 면제경로 || 상대 리다이렉트" 2 'cd /tmp/claude_x || printf a > src.txt'
+    l_case "[L-33] 서브셸 안 cd 는 밖에 영향이 없다" 2 '(cd /tmp/claude_x && true); rm src.txt'
+    l_case "[L-34] 상대 cd 뒤 상대 대상은 위치 미상 — 막는다" 2 'cd sub && rm src.txt'
+    l_case "[L-35] 변수 cd 뒤 상대 대상은 위치 미상 — 막는다" 2 'cd "$D" && rm src.txt'
+    l_case "[L-36] cd 면제경로 && 절대 비면제 대상" 2 'cd /tmp/claude_x && rm /c/Users/PV/.claude/src.txt'
+    # 이어 붙은 연산자 토큰(`);` `)&&`) 뒤의 명령도 명령 자리다
+    l_case "[L-37] (true); rm" 2 '(true); rm src.txt'
+    l_case "[L-38] (true)&& 리다이렉트" 2 '(true)&& echo x > src.txt'
     find "$L_DIR" -type f -delete 2>/dev/null; find "$L_DIR" -depth -type d -exec rmdir {} + 2>/dev/null
     ;;
 esac

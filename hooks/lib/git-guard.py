@@ -89,6 +89,22 @@ def _decode_ansi_c(cmd):
     return re.sub(r"\$'((?:[^'\\]|\\.)*)'", _repl, cmd)
 
 
+_PUNCT_RE = re.compile(r'&>>|&>|>>|>\||>&|<&|<<<|<<|&&|\|\||\|&|[;()|&<>]')
+
+
+def _split_ops(toks):
+    """punctuation_chars 는 이어 붙은 연산자 글자를 한 토큰으로 묶는다(`);` · `)&&` · `;(`).
+    _OPS 에 없는 묶음 토큰은 절 경계가 되지 못해 뒤 명령(`(true); git push` 의 git)이 앞 절의 인자로 삼켜진다 —
+    연산자 단위로 쪼갠다."""
+    res = []
+    for t in toks:
+        if t and not t.strip(';()|&<>'):
+            res.extend(_PUNCT_RE.findall(t))
+        else:
+            res.append(t)
+    return res
+
+
 def _tokenize(cmd):
     """따옴표 밖 newline = 절 분리(';' 치환), shlex(punctuation_chars).
     parse 실패(따옴표 깨짐 등) 시 cmd.split() 보수 fallback."""
@@ -97,7 +113,7 @@ def _tokenize(cmd):
     try:
         lx = shlex.shlex(cmd, posix=True, punctuation_chars=True)
         lx.whitespace_split = True
-        return list(lx)
+        return _split_ops(list(lx))
     except ValueError:
         return cmd.split()
 

@@ -121,7 +121,8 @@ hook_parse_field() {
   if [ -z "$result" ]; then
     resolve_python
     if [ -n "$HOOK_PY" ]; then
-      result=$(echo "$STDIN_DATA" | "$HOOK_PY" -c "
+      # shellcheck disable=SC2086  # HOOK_PY_TIMEOUT 은 두 토큰으로 분리돼야 한다
+      result=$(printf '%s' "$STDIN_DATA" | $HOOK_PY_TIMEOUT "$HOOK_PY" -c "
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -251,29 +252,13 @@ hook_json_string() {
 #   **kill → CONTENT 공백 → awk 로 같은 일을 다시** 하는 경로가 열려 hook timeout 에 근접한다.
 #   awk 를 먼저 돌리면 그 2초가 사라진다. python 은 awk 가 디코드하지 못한 것(서로게이트 페어)이
 #   남았을 때만 부른다 — 그 경우만 python 이 더 정확하다.
-hook_parse_content() {
-  CONTENT=""
-  CONTENT_UNDECODED=0
-  if [ -z "$STDIN_DATA" ]; then
-    return 0
-  fi
-  local _c _n
-  _c=$(hook_json_string content)
-  [ $? -eq 3 ] && CONTENT_UNDECODED=1
-  _n=$(hook_json_string new_string all)
-  [ $? -eq 3 ] && CONTENT_UNDECODED=1
-  if [ -n "$_c" ] && [ -n "$_n" ]; then
-    CONTENT="$_c"$'\n'"$_n"
-  else
-    CONTENT="${_c}${_n}"
-  fi
-  # python 재시도 조건 = (a) awk 미해결 이스케이프 잔존 또는 (b) awk 부재 등으로 값을 못 얻음
-  if [ "$CONTENT_UNDECODED" = "1" ] || { [ -z "$CONTENT" ] && [[ "$STDIN_DATA" == *'"content"'* || "$STDIN_DATA" == *'"new_string"'* ]]; }; then
-    resolve_python
-    if [ -n "$HOOK_PY" ]; then
-      local _py
-      # shellcheck disable=SC2086  # HOOK_PY_TIMEOUT 은 두 토큰으로 분리돼야 한다
-      _py=$(printf '%s' "$STDIN_DATA" | $HOOK_PY_TIMEOUT "$HOOK_PY" -c "
+# python 경로 — payload 에서 본문을 정확 디코드(서로게이트 포함). 성공하면 CONTENT 를 채우고 0, 아니면 1.
+_hook_content_via_python() {
+  resolve_python
+  [ -n "$HOOK_PY" ] || return 1
+  local _py
+  # shellcheck disable=SC2086  # HOOK_PY_TIMEOUT 은 두 토큰으로 분리돼야 한다
+  _py=$(printf '%s' "$STDIN_DATA" | $HOOK_PY_TIMEOUT "$HOOK_PY" -c "
 import json, sys
 try:
     ti = json.load(sys.stdin).get('tool_input') or {}
@@ -291,11 +276,42 @@ try:
 except Exception:
     pass
 " 2>/dev/null)
-      if [ -n "$_py" ]; then
-        CONTENT="$_py"
-        CONTENT_UNDECODED=0     # python 이 서로게이트까지 정확히 디코드했다
-      fi
-    fi
+  [ -n "$_py" ] || return 1
+  CONTENT="$_py"
+  CONTENT_UNDECODED=0     # python 이 서로게이트까지 정확히 디코드했다
+  return 0
+}
+
+hook_parse_content() {
+  CONTENT=""
+  CONTENT_UNDECODED=0
+  if [ -z "$STDIN_DATA" ]; then
+    return 0
+  fi
+  # 대용량 payload 는 python 을 먼저 부른다 — awk 디코더는 payload 길이에 선형이라(1.1MB 에서 python 의 수 배)
+  #   .md 전건을 타는 hook(author-field-check)에서 hook timeout 여유를 갉아먹는다. 임계 미만은 awk 우선(python 기동 비용 회피).
+  #   python 이 실패(timeout·장애)하면 아래 awk 경로로 내려가므로 판정 정확도는 같다.
+  if [ "${#STDIN_DATA}" -gt "${HOOK_CONTENT_PY_FIRST_BYTES:-524288}" ] && _hook_content_via_python; then
+    return 0
+  fi
+  local _c="" _n=""
+  # 없는 키는 awk 로 훑지 않는다 — 키 탐색도 payload 전체를 읽는 O(n) 이다.
+  if [[ "$STDIN_DATA" == *'"content"'* ]]; then
+    _c=$(hook_json_string content)
+    [ $? -eq 3 ] && CONTENT_UNDECODED=1
+  fi
+  if [[ "$STDIN_DATA" == *'"new_string"'* ]]; then
+    _n=$(hook_json_string new_string all)
+    [ $? -eq 3 ] && CONTENT_UNDECODED=1
+  fi
+  if [ -n "$_c" ] && [ -n "$_n" ]; then
+    CONTENT="$_c"$'\n'"$_n"
+  else
+    CONTENT="${_c}${_n}"
+  fi
+  # python 재시도 조건 = (a) awk 미해결 이스케이프 잔존 또는 (b) awk 부재 등으로 값을 못 얻음
+  if [ "$CONTENT_UNDECODED" = "1" ] || { [ -z "$CONTENT" ] && [[ "$STDIN_DATA" == *'"content"'* || "$STDIN_DATA" == *'"new_string"'* ]]; }; then
+    _hook_content_via_python
   fi
 }
 
@@ -342,10 +358,21 @@ hook_parse_command() {
     [[ "$COMMAND" == *\\* ]] && COMMAND=""
   fi
   if [ -z "$COMMAND" ]; then
-    local _pycmd=""
-    resolve_python
-    if [ -n "$HOOK_PY" ]; then
-      _pycmd=$(echo "$STDIN_DATA" | "$HOOK_PY" -c "
+    # 2단 awk 디코더(hook_json_string) — escape 를 해석하며 python 과 바이트 동치(위 헤더).
+    #   backslash 가 하나라도 있는 명령(`git commit -m \"…\"` 등)이 상시 경로라 python 기동(~200ms)을 피한다.
+    #   escape 된 따옴표를 품은 명령에서 1단 정규식과 grep+sed 는 truncate 되어 소비자(git-quality-gate)가
+    #   메시지를 못 읽고 게이트를 건너뛴다 — 이 디코더가 그 정확도를 유지한다.
+    #   python 은 awk 가 디코드하지 못한 것(서로게이트 페어 = exit 3)이 남았을 때만 부른다.
+    local _bashcmd _rc _pycmd=""
+    _bashcmd=$(hook_json_string command); _rc=$?
+    _bashcmd="${_bashcmd//$'\r'/}"
+    if [ "$_rc" = "0" ] && [ -n "$_bashcmd" ]; then
+      COMMAND="$_bashcmd"
+    else
+      resolve_python
+      if [ -n "$HOOK_PY" ]; then
+        # shellcheck disable=SC2086  # HOOK_PY_TIMEOUT 은 두 토큰으로 분리돼야 한다
+        _pycmd=$(printf '%s' "$STDIN_DATA" | $HOOK_PY_TIMEOUT "$HOOK_PY" -c "
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -354,16 +381,8 @@ try:
 except Exception:
     print('')
 " 2>/dev/null | tr -d '\r')
-      [ -n "$_pycmd" ] && COMMAND="$_pycmd"
-    fi
-    # 3단: python 부재·실패 시 bash JSON 디코더
-    #   escape 된 따옴표를 품은 명령(`git commit -m \"…\"`)에서 1단 bash 정규식과 grep+sed 는
-    #   똑같이 truncate 된다 → 소비자(git-quality-gate)가 메시지를 못 읽고 게이트를 건너뛴다.
-    #   hook_json_string 은 escape 를 해석하므로 python 장애에서도 원문이 보존된다.
-    if [ -z "$_pycmd" ]; then
-      local _bashcmd
-      _bashcmd=$(hook_json_string command)
-      [ -n "$_bashcmd" ] && COMMAND="$_bashcmd"
+      fi
+      if [ -n "$_pycmd" ]; then COMMAND="$_pycmd"; elif [ -n "$_bashcmd" ]; then COMMAND="$_bashcmd"; fi
     fi
   fi
 }
@@ -386,7 +405,8 @@ hook_parse_file_path() {
   if [ -z "$FILE_PATH" ]; then
     resolve_python
     if [ -n "$HOOK_PY" ]; then
-      FILE_PATH=$(echo "$STDIN_DATA" | "$HOOK_PY" -c "
+      # shellcheck disable=SC2086  # HOOK_PY_TIMEOUT 은 두 토큰으로 분리돼야 한다
+      FILE_PATH=$(printf '%s' "$STDIN_DATA" | $HOOK_PY_TIMEOUT "$HOOK_PY" -c "
 import json, sys
 try:
     data = json.load(sys.stdin)
