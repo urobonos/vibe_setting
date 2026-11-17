@@ -1696,6 +1696,82 @@ if grep -qE '^\s*\[ "\$HIST_RC" -ne 0 \] && index_incomplete=1' "$J28_SRC"; then
 if grep -qF 'history.md 갱신 실패' "$J28_SRC"; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fail_lines+=("[J-28c] history 실패 시 규약 메시지가 없음 — python traceback 이 그대로 노출된다"); fi
 
 
+# J-30. frontmatter 에 명시한 product 는 인덱스 역조회로 덮어쓰지 않는다. 같은 slug 가 **다른** project
+#   인덱스에 걸려 있어도(역조회는 그 project 의 product 를 가리킨다) 명시값 그대로 이동해야 한다.
+#   `product: claude-harness` 도 명시값이다 — 기본값과 같은 문자열이라고 미기재로 취급하면 안 된다.
+mkdir -p "$FH/.claude/docs/j30other" "$FH/.claude/projects/C--Works-j30other/memory"
+cat > "$FH/.claude/projects/C--Works-j30other/memory/MEMORY.md" <<'EOF'
+# Memory
+## Backlog
+- [j30harness](../../../docs/working/backlog/2026-08-06-j30harness.md) — 다른 project 인덱스에 걸린 slug
+- [j30keep](../../../docs/working/backlog/2026-08-06-j30keep.md) — 다른 project 인덱스에 걸린 slug
+EOF
+cat > "$FH/.claude/docs/working/backlog/2026-08-06-j30harness.md" <<'EOF'
+---
+name: j30harness
+metadata:
+  status: done
+  product: claude-harness
+---
+x
+EOF
+cat > "$FH/.claude/docs/working/backlog/2026-08-06-j30keep.md" <<'EOF'
+---
+name: j30keep
+metadata:
+  status: done
+  product: testprod
+---
+x
+EOF
+for J30_SLUG in j30harness j30keep; do
+  backlog_payload "$FH/.claude/docs/working/backlog/2026-08-06-$J30_SLUG.md"
+  HOME="$FH" BACKLOG_INDEX_LOCK="$TMP/bl.lock.d" bash "$PLUGIN_HOOKS_DIR/backlog-lifecycle.sh" < "$TMP/p.json" >/dev/null 2>&1
+done
+if find "$FH/.claude/docs/claude-harness/tasks" -name '*j30harness*' 2>/dev/null | grep -q .; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fail_lines+=("[J-30a] 명시한 product: claude-harness 가 다른 project 인덱스 역조회로 덮어써짐(명시값 존중 회귀)"); fi
+if ! find "$FH/.claude/docs/j30other" -type f -name '*j30*' 2>/dev/null | grep -q .; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fail_lines+=("[J-30b] 명시 product 인데 역조회 결과(j30other)로 이동됨"); fi
+if find "$FH/.claude/docs/testprod/tasks" -name '*j30keep*' 2>/dev/null | grep -q .; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fail_lines+=("[J-30c] 명시한 product: testprod 가 다른 project 인덱스 역조회로 덮어써짐"); fi
+
+# J-31. product 미기재일 때는 인덱스 역조회가 동작해야 한다 — J-30 이 역조회 자체를 꺼버린 회귀를 막는
+#   대조군이다(명시값 존중과 미기재 역조회가 한 쌍으로 고정돼야 한다).
+mkdir -p "$FH/.claude/docs/j31proj" "$FH/.claude/projects/C--Works-j31proj/memory"
+cat > "$FH/.claude/projects/C--Works-j31proj/memory/MEMORY.md" <<'EOF'
+# Memory
+## Backlog
+- [j31implicit](../../../docs/working/backlog/2026-08-06-j31implicit.md) — 이 project 소유
+EOF
+cat > "$FH/.claude/docs/working/backlog/2026-08-06-j31implicit.md" <<'EOF'
+---
+name: j31implicit
+metadata:
+  status: done
+---
+x
+EOF
+backlog_payload "$FH/.claude/docs/working/backlog/2026-08-06-j31implicit.md"
+HOME="$FH" BACKLOG_INDEX_LOCK="$TMP/bl.lock.d" bash "$PLUGIN_HOOKS_DIR/backlog-lifecycle.sh" < "$TMP/p.json" >/dev/null 2>&1
+if find "$FH/.claude/docs/j31proj/tasks" -name '*j31implicit*' 2>/dev/null | grep -q .; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fail_lines+=("[J-31a] product 미기재인데 인덱스 역조회가 동작하지 않음(j31proj 로 이동 기대)"); fi
+
+# J-32. 빠른 경로 — backlog 와 무관한 payload 는 lib 로드·python 기동 없이 즉시 0 으로 끝나야 한다.
+#   python3 를 실패시키는 shim PATH 로 돌려 python 에 의존하면 바로 드러나게 하고, 출력이 없어야 한다.
+#   (대부분의 Edit 는 무관한 파일이라 이 경로가 hook timeout 예산을 지킨다.)
+printf '{"session_id":"blt","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"C:\\\\x\\\\unrelated.sh"},"tool_response":{"filePath":"C:\\\\x\\\\unrelated.sh"}}' > "$TMP/p.json"
+J32_OUT=$(HOME="$FH" PATH="$TMP/shim:$PATH" bash "$PLUGIN_HOOKS_DIR/backlog-lifecycle.sh" < "$TMP/p.json" 2>&1); J32_RC=$?
+if [ "$J32_RC" -eq 0 ] && [ -z "$J32_OUT" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fail_lines+=("[J-32a] 무관 payload 가 즉시 조용히 끝나지 않음 rc=$J32_RC 출력: $J32_OUT"); fi
+# frontmatter 는 bash 로 파싱한다 — python 이 죽은 상태에서도 pending 은 이동되지 않고 조용해야 한다.
+cat > "$FH/.claude/docs/working/backlog/2026-08-06-j32nopy.md" <<'EOF'
+---
+name: j32nopy
+metadata:
+  status: pending
+  product: testprod
+---
+x
+EOF
+backlog_payload "$FH/.claude/docs/working/backlog/2026-08-06-j32nopy.md"
+J32B_OUT=$(HOME="$FH" BACKLOG_INDEX_LOCK="$TMP/bl.lock.d" PATH="$TMP/shim:$PATH" bash "$PLUGIN_HOOKS_DIR/backlog-lifecycle.sh" < "$TMP/p.json" 2>&1)
+if [ -f "$FH/.claude/docs/working/backlog/2026-08-06-j32nopy.md" ] && ! echo "$J32B_OUT" | grep -qF '이동'; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); fail_lines+=("[J-32b] status: pending 파일이 이동되거나 이동 보고가 뜸 — 출력: $J32B_OUT"); fi
+
 # J-29: 제거된 worktree cwd → product 불명. worktree 폴더명이 product 로 새면 `docs/{wt이름}/tasks/` 빈
 #   껍데기가 Stop 마다 쌓인다(실측 62쌍). 살아 있는 worktree 는 원본 repo 이름으로 풀려야 한다.
 J29_FH="$TMP/j29home"; J29_REPO="$TMP/j29repo/athena_like"

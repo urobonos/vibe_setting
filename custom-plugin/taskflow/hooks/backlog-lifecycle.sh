@@ -1,9 +1,16 @@
 #!/bin/bash
+[ "${SKIP_HOOKS:-0}" = "1" ] && exit 0
+# 빠른 경로 — 이 hook 은 모든 Edit/Write 와 모든 프롬프트에 걸리지만 대부분 backlog 와 무관하다.
+# 처리 대상(backlog 경로 · 구 경로 안내 · 키워드)은 payload 어디엔가 `backlog` 를 반드시 담으므로,
+# 없으면 lib 로드·서브셸 fork 전에 빠진다. Windows 에서는 fork 하나가 수십 ms~수 초(부하 시)라
+# 무관한 호출이 hook timeout 예산을 쓰지 않게 하는 것이 목적이다. stdin 은 builtin read 로 소비한다
+# (writer SIGPIPE 회피, `$(cat)` fork 제거).
+IFS= read -r -d '' STDIN_DATA || true
+[[ "$STDIN_DATA" == *backlog* ]] || exit 0
 # 공유 lib 는 하니스 hooks/lib 에 있다. 스크립트 위치 기준으로 찾아 $HOME 을 바꾼 테스트에서도
 # 같은 파일을 쓰고, 플러그인이 캐시 사본으로 로드돼 상대경로가 없으면 $HOME 으로 되돌아간다
 HARNESS_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../hooks/lib" 2>/dev/null && pwd)"
 [ -f "$HARNESS_LIB/hook-input.sh" ] || HARNESS_LIB="$HOME/.claude/hooks/lib"
-[ "${SKIP_HOOKS:-0}" = "1" ] && exit 0
 source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "backlog-lifecycle" "enter" "pid=$$"
 # backlog-lifecycle.sh — working backlog 완료 시 tasks/ 자동 이동
 #
@@ -17,11 +24,11 @@ source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "backlog-lifecycle"
 #   본 hook 은 그렇게 기록된 backlog 의 status:done → tasks/ 자동 이동만 담당한다.
 #
 # product 결정 = frontmatter → **인덱스 역조회** → 기본값 (`resolve_product_from_index`):
-#   frontmatter `product:` 필드가 없는 backlog 가 다수라, 그 경우 전 project 인덱스를 역조회해
-#   실제 소유 project 를 찾는다. **hook 은 이동 후 entry 제거를 위해 이미 전 project 인덱스를
-#   전수 스캔한다** — 그 조회를 product 결정 앞으로 당겨 재사용한다. frontmatter 일괄 백필은
+#   frontmatter `product:` 가 **명시돼 있으면 그 값이 정답이다** — 같은 slug 가 다른 project 인덱스에
+#   걸려 있어도 역조회로 덮어쓰지 않는다. 필드가 없는 backlog 가 다수라, 미기재일 때만 전 project
+#   인덱스를 역조회해 실제 소유 project 를 찾는다. frontmatter 일괄 백필은
 #   채택하지 않는다 — slug prefix 만으로는 product 를 안정적으로 추정할 수 없어(`athena` 조차
-#   여러 project 에 걸친다) 인덱스가 정답지다.
+#   여러 project 에 걸친다) 미기재 backlog 에는 인덱스가 정답지다.
 #
 # 경로: 본문 저장처는 `docs/working/backlog/{yyyy-mm-dd}-{slug}.md`. 신 경로만 지원(진입 게이트
 #   기준) — 구 경로(`memory/backlog_{slug}.md`)는 처리 대상 아님. frontmatter 구조(`metadata:` 하위
@@ -49,7 +56,8 @@ source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "backlog-lifecycle"
 #
 # 이동 절차:
 #   1. 파일명 파싱 — {yyyy-mm-dd}-{slug}.md → slug 추출 (파일명 자체는 생성일 prefix 유지한 채 그대로 이동)
-#   2. frontmatter `product:` 필드 추출 (없으면 "claude-harness" 기본). 값이 유효 문자(영숫자/_/-)라도
+#   2. frontmatter `product:` 필드 추출 (명시값은 그대로 신뢰, 미기재일 때만 인덱스 역조회 →
+#      그래도 없으면 "claude-harness" 기본). 값이 유효 문자(영숫자/_/-)라도
 #      `~/.claude/docs/{product}/` 가 실재하지 않으면 이동을 스킵한다(`claude-harness` 는 예외 — 항상
 #      실재로 취급). `working`/`indexing`/`references`/`hooks`/`scripts`/`share`/`source_tree`/
 #      `참조문서` 는 공용 SSOT 예약 이름이라 product 값으로 거부한다. 스킵 시 원본은
@@ -69,8 +77,6 @@ source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "backlog-lifecycle"
 source "$HARNESS_LIB/path-utils.sh" 2>/dev/null || true
 # shellcheck disable=SC1091
 source "$HARNESS_LIB/product-resolver.sh" 2>/dev/null || true
-
-STDIN_DATA=$(cat)
 
 # fail-closed — `source … || true` 상태에서 lib 이 없거나 못 읽히면 `is_reserved_docs_name` 호출이
 # 127 로 죽고 false 로 평가돼 예약이름 가드가 통째로 사라진다(예: `product: references` 인 done
@@ -171,12 +177,14 @@ all_memory_dirs() {
 # ============= 헬퍼: 전 프로젝트 index 파일(MEMORY.md/BACKLOG.md/backlog-index.md) 목록 =============
 # backlog-index.md = MEMORY.md 200줄 한도로 분리하는 보조 인덱스. 빠지면 이동 후 죽은 링크가 남는다.
 all_index_files() {
+  # all_memory_dirs 와 같은 glob 을 직접 순회한다 — 프로세스 치환은 서브셸 fork 를 만든다.
   local d
-  while IFS= read -r d; do
+  for d in "$HOME/.claude/projects"/*/memory; do
+    [ -d "$d" ] || continue
     [ -f "$d/MEMORY.md" ] && echo "$d/MEMORY.md"
     [ -f "$d/BACKLOG.md" ] && echo "$d/BACKLOG.md"
     [ -f "$d/backlog-index.md" ] && echo "$d/backlog-index.md"
-  done < <(all_memory_dirs)
+  done
 }
 
 # ============= 헬퍼: project 디렉토리명 → product 이름 =============
@@ -189,16 +197,17 @@ all_index_files() {
 # 있다면)와 `*-hongcafe-local-athena` 양쪽에 매칭되므로, 짧은 쪽을 먼저 채택하면 **다른 product 로
 # 조용히 샌다**. worktree project(`…--claude-worktrees-{slug}`)는 어느 접미사에도 안 맞아 자동 배제된다.
 project_dir_to_product() {
+  # basename·tr 를 쓰지 않는다 — product 디렉토리 수만큼 fork 가 반복된다. 파라미터 확장으로 대체.
   local base d p norm best=""
-  base=$(basename "$1")
+  base="${1%/}"; base="${base##*/}"
   # harness home — `C:\Users\PV\.claude` 는 product 규칙상 `claude-harness` (product-resolver 와 동일)
   [ "$base" = "C--Users-PV--claude" ] && { echo "claude-harness"; return 0; }
   for d in "$HOME/.claude/docs"/*/; do
     [ -d "$d" ] || continue
-    p=$(basename "$d")
+    p="${d%/}"; p="${p##*/}"
     # 공용 SSOT 디렉토리는 product 가 아니다 (아래 예약 이름 차단과 같은 목록)
     case "$p" in working|indexing|references|hooks|scripts|share|source_tree|참조문서|schema) continue ;; esac
-    norm=$(printf '%s' "$p" | tr '_' '-')
+    norm="${p//_/-}"
     case "$base" in
       *-"$norm") [ "${#p}" -gt "${#best}" ] && best="$p" ;;
     esac
@@ -208,27 +217,31 @@ project_dir_to_product() {
 }
 
 # ============= 헬퍼: slug → product (전 project 인덱스 역조회) =============
-# hook 은 이동 후 entry 제거를 위해 이 인덱스를 이미 전수 스캔한다. product 결정은 그보다 앞이라
-# frontmatter 만 보면, 필드가 없는 backlog 는 전부 `claude-harness` 로 몰린다 — 이미 아는 정보를
-# 결정에 쓰지 않는 셈이라, 그 조회를 product 결정 앞으로 당긴다.
+# frontmatter 에 `product:` 가 **없는** backlog 에만 쓴다 — 명시값은 역조회로 덮어쓰지 않는다
+# (같은 slug 가 다른 project 인덱스에 걸려 있을 수 있어, 인덱스가 명시값보다 믿을 만하지 않다).
+# 미기재 backlog 는 이 조회가 없으면 전부 `claude-harness` 로 몰린다.
 #
 # **유일하게 매칭될 때만 채택한다.** 같은 slug 가 두 project 인덱스에 있으면 어느 쪽 소유인지
 # 판정 근거가 없으므로 실패로 반환해 기본값(`claude-harness`)에 맡긴다 — 틀린 곳으로 옮기는 것보다
 # 기본값에 모이는 편이 회수가 쉽다.
+# grep 1회로 전 인덱스를 훑는다(파일별 grep fork 는 project 수에 비례해 부하 시 hook timeout 을 소진).
 resolve_product_from_index() {
-  local slug="$1" f proj hits uniq_n
+  local slug="$1" f proj hit_proj="" hit_n=0
   [ -n "$slug" ] || return 1
-  hits=$(
-    while IFS= read -r f; do
-      # 날짜 prefix 는 형제 entry(같은 slug 다른 날짜) 도 같은 project 라 무관 — slug 로만 건다.
-      grep -qE "backlog[_/][0-9]{4}-[0-9]{2}-[0-9]{2}-${slug}(--[a-z0-9_-]+)?\.md" "$f" 2>/dev/null || continue
-      proj=$(dirname "$(dirname "$f")")   # …/projects/{X}/memory/MEMORY.md → …/projects/{X}
-      echo "$proj"
-    done < <(all_index_files) | sort -u
-  )
-  uniq_n=$(printf '%s' "$hits" | grep -c . )
-  [ "${uniq_n:-0}" -eq 1 ] || return 1
-  project_dir_to_product "$(printf '%s' "$hits" | head -1)"
+  local files=()
+  while IFS= read -r f; do files+=("$f"); done < <(all_index_files)
+  [ "${#files[@]}" -gt 0 ] || return 1
+  # 날짜 prefix 는 형제 entry(같은 slug 다른 날짜) 도 같은 project 라 무관 — slug 로만 건다.
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    proj="${f%/*}"; proj="${proj%/*}"   # …/projects/{X}/memory/MEMORY.md → …/projects/{X}
+    if [ "$proj" != "$hit_proj" ]; then
+      # 같은 project 의 MEMORY.md/BACKLOG.md 는 연속 출력되므로 직전 값과만 비교하면 distinct 가 된다
+      hit_n=$((hit_n + 1)); hit_proj="$proj"
+    fi
+  done < <(grep -lE "backlog[_/][0-9]{4}-[0-9]{2}-[0-9]{2}-${slug}(--[a-z0-9_-]+)?\.md" "${files[@]}" 2>/dev/null)
+  [ "$hit_n" -eq 1 ] || return 1
+  project_dir_to_product "$hit_proj"
 }
 
 # ============= 헬퍼: 구 경로(memory/backlog_*.md) 잔존 안내 =============
@@ -246,32 +259,44 @@ warn_old_location() {
   return 0
 }
 
+# ============= 헬퍼: frontmatter 파싱 (python 기동 없음) =============
+# 파일 선두 8192자를 builtin read 로 읽어 frontmatter(`---` … `---`)를 한 번에 판정한다.
+# 결과는 전역 FM_DONE(0/1) · FM_PRODUCT(미기재면 빈 문자열)에 둔다 — 서브셸 fork 를 피하려 stdout 이
+# 아니라 전역으로 돌려준다. 종료 `---` 줄은 개행으로 끝나야 인정한다(그 줄이 파일 끝이면 frontmatter 아님).
+# 규칙은 기존 python 정규식과 같다: `status:` 줄이 done 이면(대소문자 무관) 완료, `product:` 첫 줄의
+# 값에서 양끝 따옴표를 벗긴다.
+FM_DONE=0
+FM_PRODUCT=""
+read_frontmatter() {
+  FM_DONE=0; FM_PRODUCT=""
+  local dq='"' sq="'" content line rest nl=$'\n' cr=$'\r' closed=0 lc
+  [ -f "$1" ] || return 1
+  IFS= read -r -N 8192 content < "$1" 2>/dev/null || true
+  [[ "$content" == ---*"$nl"* ]] || return 1
+  line="${content%%"$nl"*}"
+  [[ "$line" =~ ^---[[:space:]]*$ ]] && [[ "$line" != *"$cr"* ]] || return 1
+  rest="${content#*"$nl"}"
+  while [[ "$rest" == *"$nl"* ]]; do
+    line="${rest%%"$nl"*}"
+    rest="${rest#*"$nl"}"
+    if [[ "$line" =~ ^---[[:space:]]*$ ]] && [[ "$line" != *"$cr"* ]]; then closed=1; break; fi
+    lc="${line,,}"
+    if [[ "$lc" =~ ^[[:space:]]*status:[[:space:]]*done[[:space:]]*$ ]]; then
+      FM_DONE=1
+    elif [ -z "$FM_PRODUCT" ] && [[ "$line" =~ ^[[:space:]]*product:[[:space:]]*([^[:space:]]+)[[:space:]]*$ ]]; then
+      FM_PRODUCT="${BASH_REMATCH[1]}"
+      FM_PRODUCT="${FM_PRODUCT#[$dq$sq]}"; FM_PRODUCT="${FM_PRODUCT%[$dq$sq]}"
+    fi
+  done
+  if [ "$closed" -ne 1 ]; then FM_DONE=0; FM_PRODUCT=""; return 1; fi
+  return 0
+}
+
 # ============= 헬퍼: backlog 완료 마커 검사 =============
 # frontmatter 안에서 `status: done` 매칭 (frontmatter 종료 라인 `---` 이전)
 has_done_marker() {
-  local file="$1"
-  [ -f "$file" ] || return 1
-  local win_file
-  win_file=$(to_win_path "$file")
-  python3 - "$win_file" <<'PYEOF'
-import sys, re
-file_path = sys.argv[1]
-try:
-    with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-        content = f.read(8192)
-    # `[ \t]*` (콜드리뷰 L2) — `\s*` 는 개행도 삼켜 frontmatter 종료 `---` 뒤 공백 줄까지 매치에
-    # 포함시킨다. 쓰기 경로(completed: 삽입)가 그 매치 전체를 치환하면 원본에 있던 빈 줄이 사라진다.
-    # `[ \t]*` 는 `---` 줄 자체의 trailing 공백/탭만 허용하고 다음 줄로는 넘어가지 않는다.
-    m = re.match(r'^---[ \t]*\n(.*?)\n---[ \t]*\n', content, re.DOTALL)
-    if not m:
-        sys.exit(1)
-    fm = m.group(1)
-    if re.search(r'^\s*status:\s*done\s*$', fm, re.MULTILINE | re.IGNORECASE):
-        sys.exit(0)
-    sys.exit(1)
-except Exception:
-    sys.exit(1)
-PYEOF
+  read_frontmatter "$1" || return 1
+  [ "$FM_DONE" -eq 1 ]
 }
 
 # ============= 헬퍼: backlog 메모리 → tasks/ 이동 =============
@@ -304,34 +329,14 @@ move_backlog_to_tasks() {
     return 1
   fi
 
-  # frontmatter 에서 product 추출 (기본값 = claude-harness)
+  # product 결정: frontmatter 명시값 → (미기재일 때만) 전 project 인덱스 역조회 → 기본값 claude-harness.
+  # 명시값은 역조회하지 않는다 — 같은 slug 가 다른 project 인덱스에 걸려 있으면 역조회 결과가
+  # 명시값과 달라 엉뚱한 product 로 옮겨진다(`product: claude-harness` 도 명시값이다).
   local product win_backlog
   win_backlog=$(to_win_path "$backlog_file")
-  product=$(python3 - "$win_backlog" <<'PYEOF' 2>/dev/null
-import sys, re
-file_path = sys.argv[1]
-try:
-    with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-        content = f.read(4096)
-    # `[ \t]*` (콜드리뷰 L2) — `\s*` 는 개행도 삼켜 frontmatter 종료 `---` 뒤 공백 줄까지 매치에
-    # 포함시킨다. 쓰기 경로(completed: 삽입)가 그 매치 전체를 치환하면 원본에 있던 빈 줄이 사라진다.
-    # `[ \t]*` 는 `---` 줄 자체의 trailing 공백/탭만 허용하고 다음 줄로는 넘어가지 않는다.
-    m = re.match(r'^---[ \t]*\n(.*?)\n---[ \t]*\n', content, re.DOTALL)
-    if m:
-        fm = m.group(1)
-        pm = re.search(r'^\s*product:\s*(\S+)\s*$', fm, re.MULTILINE)
-        if pm:
-            print(pm.group(1).strip('"\''))
-            sys.exit(0)
-    print("claude-harness")
-except Exception:
-    print("claude-harness")
-PYEOF
-)
-  # frontmatter 에 `product:` 가 없으면(= 위 python 이 기본값을 반환) 전 project 인덱스를 역조회한다.
-  # python 은 미기재 시에도 `claude-harness` 를 출력하므로 그 값도 미확정으로 취급한다 —
-  # 진짜 harness 항목이면 인덱스도 harness project 를 가리켜 결과가 같다.
-  if [ -z "$product" ] || [ "$product" = "claude-harness" ]; then
+  read_frontmatter "$backlog_file" || true
+  product="$FM_PRODUCT"
+  if [ -z "$product" ]; then
     local idx_product
     if idx_product=$(resolve_product_from_index "$slug") && [ -n "$idx_product" ]; then
       product="$idx_product"
@@ -480,6 +485,24 @@ PYEOF
     cp "$target_file" "${target_file}.bak-${ts}" 2>/dev/null
   fi
 
+  # **동시성 lock** — backlog 소스가 세션·product 공용이라 두 세션이 서로 다른 backlog 를 동시에
+  # done 처리할 수 있다. lock 없이 read-modify-write 가 겹치면 뒤 쓰기가 앞 제거를 덮어 entry 가
+  # 조용히 되살아난다. **mv 앞에서 잡는다** — lock 대기(재시도·stale 회수)가 이 hook 에서 가장 길게
+  # 걸릴 수 있는 구간인데, mv 뒤에 두면 대기 중 timeout 으로 죽을 때 파일은 옮겨졌고 인덱스·history
+  # 는 그대로인 반쯤 옮겨진 상태가 남고 working/ 에 원본이 없어 재시도도 안 된다. mv 앞이면 죽어도
+  # 원본이 그대로라 다음 Edit·키워드 트리거가 다시 처리한다. lock 획득 실패는 비차단(최선 노력) —
+  # 경고만 남기고 계속한다.
+  local any_found=0 index_incomplete=0
+  local index_locked=0
+  backlog_index_lock_acquire && index_locked=1
+  if [ "$index_locked" -ne 1 ]; then
+    # lock 실패로 read-modify-write 를 무보호로 강행하면 뒤 쓰기가 앞 제거를 덮어 entry 가
+    # 되살아날 수 있다 — index_incomplete 를 세워 최종 마커를 `△` 로 갈라, 훑어만 봐도 인덱스
+    # 정리가 안 됐음이 구분되게 한다.
+    echo "[backlog-lifecycle] index lock 획득 실패 — 동시 편집 위험 감수하고 계속 진행" >&2
+    index_incomplete=1
+  fi
+
   # completed 필드 자동 채움 (없을 시, 실제 완료일 = today_date)
   # metadata: 하위 status: 라인과 같은 들여쓰기로 그 바로 뒤에 삽입한다 — 최상위(컬럼 0)에 붙이면
   # frontmatter 계약(`metadata:` 하위에 status/product/created/completed 통일)이 깨진다.
@@ -527,7 +550,7 @@ except Exception:
         pass
 PYEOF
 
-  # 이동 — lock 밖. 아래 sibling 파일존재 검증(index lock 안, python)은 이 시점 이후의
+  # 이동 — 아래 sibling 파일존재 검증(index lock 안, python)은 이 시점 이후의
   # backlog_src_dir 스냅샷을 본다. 두 세션이 같은 중복 slug 쌍을 동시에 done 처리하면, A 의 sibling
   # 검증 시점에 B 가 이미 자기 형제 파일을 mv 해가 A 입장에선 "형제 없음" 으로 뒤바뀔 수 있다
   # (→ noref 오안내 + △, index lock 은 인덱스 쓰기 자체는 지키므로 데이터 손실은 아니고 오분류·오안내
@@ -535,6 +558,7 @@ PYEOF
   # 빈도가 낮아 별도 스냅샷/사전검증 구조 변경은 범위 밖으로 둔다.
   mv "$backlog_file" "$target_file" 2>/dev/null || {
     echo "[backlog-lifecycle] $filename — 이동 실패: $backlog_file → $target_file" >&2
+    if [ "$index_locked" -eq 1 ]; then backlog_index_lock_release; fi
     return 1
   }
 
@@ -558,21 +582,6 @@ PYEOF
   while IFS= read -r index_file; do
     [ -n "$index_file" ] && index_files_arr+=("$index_file")
   done < <(all_index_files)
-
-  # **동시성 lock** — backlog 소스가 세션·product 공용이라 두 세션이 서로 다른 backlog 를 동시에
-  # done 처리할 수 있다. lock 없이 read-modify-write 가 겹치면 뒤 쓰기가 앞 제거를 덮어 entry 가
-  # 조용히 되살아난다. lock 획득 실패는 비차단(최선 노력) — 이 시점엔 이미 파일이 물리 이동됐으므로
-  # 인덱스 정리를 포기해도 롤백할 게 없다, 경고만 남기고 계속한다.
-  local any_found=0 index_incomplete=0
-  local index_locked=0
-  backlog_index_lock_acquire && index_locked=1
-  if [ "$index_locked" -ne 1 ]; then
-    # lock 실패로 read-modify-write 를 무보호로 강행하면 뒤 쓰기가 앞 제거를 덮어 entry 가
-    # 되살아날 수 있다 — index_incomplete 를 세워 최종 마커를 `△` 로 갈라, 훑어만 봐도 인덱스
-    # 정리가 안 됐음이 구분되게 한다.
-    echo "[backlog-lifecycle] index lock 획득 실패 — 동시 편집 위험 감수하고 계속 진행" >&2
-    index_incomplete=1
-  fi
 
   if [ "${#index_files_arr[@]}" -gt 0 ]; then
     local win_index_files=()
@@ -1121,7 +1130,8 @@ if [ "$HOOK_EVENT" = "PostToolUse" ]; then
     *) exit 0 ;;
   esac
 
-  unix_path=$(echo "$FILE_PATH_NORM" | sed 's|^C:|/c|')
+  # sed 대신 파라미터 확장 — echo|sed 는 fork 2개다
+  unix_path="${FILE_PATH_NORM/#C:/\/c}"
   [ -f "$unix_path" ] || unix_path="$FILE_PATH_NORM"
   [ -f "$unix_path" ] || exit 0
 

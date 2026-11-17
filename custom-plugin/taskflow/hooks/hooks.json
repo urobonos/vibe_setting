@@ -64,7 +64,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/backlog-lifecycle.sh\"",
-            "timeout": 10,
+            "timeout": 20,
             "statusMessage": "memory backlog 완료 자동 이동 검증 중..."
           },
           {
