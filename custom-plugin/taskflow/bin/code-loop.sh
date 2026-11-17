@@ -1249,9 +1249,10 @@ regression_lock() {
 }
 regression_unlock() { rm -f "$REGRESSION_LOCK/pid"; rmdir "$REGRESSION_LOCK" 2>/dev/null; }
 
-# $1 worktree / $2 명령 / $3 출력 파일. 상한을 넘기면 124 — claude_with_timeout 과 같은 이유로 winpid 트리째 끊는다
+# $1 worktree / $2 명령 / $3 출력 파일 / $4 상한(분, 생략 시 REGRESSION_TIMEOUT_MIN).
+# 상한을 넘기면 124 — claude_with_timeout 과 같은 이유로 winpid 트리째 끊는다
 regression_run() {
-  /usr/bin/timeout --foreground --kill-after=60 "${REGRESSION_TIMEOUT_MIN}m" bash -c '
+  /usr/bin/timeout --foreground --kill-after=60 "${4:-$REGRESSION_TIMEOUT_MIN}m" bash -c '
     cd "$1" || exit 1
     bash -c "$2" < /dev/null > "$3" 2>&1 &
     c=$!
@@ -1465,7 +1466,59 @@ stall_reason() {
   return 1
 }
 
-# CLEAN+UPHELD 뒤 정착 전에 보던 것 3종을 셸이 보고 한 줄씩 낸다. 표시만 한다 — 셋 다 spec 성공 기준 밖이라
+# phpstan 표시 — 수만 보여 주고 판정하지 않는다(프로젝트별 기준은 러너 밖). 메모리·시간 상한은 환경변수로 덮는다.
+# 값이 형식에 안 맞으면 명령줄에 들어가지 않도록 기본값으로 되돌린다
+PHPSTAN_MEMORY="${CODE_LOOP_PHPSTAN_MEMORY:-4G}"
+PHPSTAN_TIMEOUT_MIN="${CODE_LOOP_PHPSTAN_TIMEOUT_MIN:-$REGRESSION_TIMEOUT_MIN}"
+PHPSTAN_CHANGED_RE='(^|/)[^/]*\.php$|(^|/)phpstan[^/]*\.neon[^/]*$|(^|/)composer\.lock$'
+
+# $1 = phpstan 전체 출력 파일. "오류줄수 id=개수, …" 한 줄.
+# 오류 줄 = `[identifier=…]` 가 붙은 줄 — `파일:줄:` · `파일:?:` · `트레이트 (in context of class …):줄:` 세 꼴 모두 잡는다
+phpstan_counts() {
+  local n ids
+  n=$(grep -cE '\[identifier=[^]]+\]' "$1" 2>/dev/null); n=${n:-0}
+  ids=$(grep -oE '\[identifier=[^]]+\]' "$1" 2>/dev/null | sed -E 's/^\[identifier=//; s/\]$//' \
+        | sort | uniq -c | sort -k1,1nr -k2 | awk '{printf "%s%s=%s", s, $2, $1; s=", "}')
+  echo "$n|$ids"
+}
+
+# $1 run 디렉토리 / $2 worktree. 조건(phpstan·neon 존재, 변경 파일에 php·phpstan neon·composer.lock)이 안 맞으면 줄을 내지 않는다.
+# 변경 파일은 이슈 항목과 같은 방식(worktree 의 git status)으로 구한다. phpstan.neon 에 tmpDir 이 없어
+# 레포 neon 은 건드리지 않고 run 디렉토리의 래퍼 neon 이 include 하며 tmpDir 만 얹는다.
+# 동시 run 이 전체 분석을 같이 돌리면 메모리가 모자라 회귀 게이트와 같은 전 run 공통 잠금으로 직렬화한다
+phpstan_presettle_line() {
+  local dir="$1" root="$2" neon out wrap tmp mem min rc counts n ids rootm dirm cmd
+  [ -f "$root/vendor/bin/phpstan" ] || return 0
+  if [ -f "$root/phpstan.neon" ]; then neon=phpstan.neon
+  elif [ -f "$root/phpstan.neon.dist" ]; then neon=phpstan.neon.dist
+  else return 0; fi
+  git -C "$root" -c core.quotepath=off status --porcelain --untracked-files=all 2>/dev/null | cut -c4- \
+    | sed 's/^.* -> //; s/^"//; s/"$//' | grep -qE "$PHPSTAN_CHANGED_RE" || return 0
+
+  mem="$PHPSTAN_MEMORY";          printf '%s' "$mem" | grep -qE '^[0-9]+[KMGkmg]?$' || mem=4G
+  min="$PHPSTAN_TIMEOUT_MIN";     printf '%s' "$min" | grep -qE '^[0-9]+$' || min=60
+  out="$dir/phpstan-presettle.txt"; wrap="$dir/phpstan-presettle.neon"; tmp="$dir/phpstan-tmp"
+  rootm="$root"; dirm="$dir"
+  if command -v cygpath >/dev/null 2>&1; then rootm=$(cygpath -m "$root"); dirm=$(cygpath -m "$dir"); fi
+  mkdir -p "$tmp"
+  printf 'includes:\n\t- "%s/%s"\nparameters:\n\ttmpDir: "%s/phpstan-tmp"\n' "$rootm" "$neon" "$dirm" > "$wrap"
+  printf -v cmd 'php vendor/bin/phpstan analyse -c %q --error-format=raw --no-progress --no-interaction --memory-limit=%q' "$dirm/phpstan-presettle.neon" "$mem"
+
+  regression_lock
+  regression_run "$root" "$cmd" "$out" "$min"; rc=$?
+  regression_unlock
+
+  counts=$(phpstan_counts "$out"); n=${counts%%|*}; ids=${counts#*|}
+  if [ "$rc" -eq 124 ]; then
+    echo "phpstan: 시간 초과(${min}분) — 중단, 오류 ${n}줄까지 부분 출력 (${ids:-식별자 없음}) — 전체 출력: $out"
+  elif [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+    echo "phpstan: 비정상 종료 rc=$rc — 분석 실패 가능, 오류 ${n}줄 (${ids:-식별자 없음}) — 전체 출력: $out"
+  else
+    echo "phpstan: rc=$rc 오류 ${n}줄 (${ids:-식별자 없음}) — 전체 출력: $out"
+  fi
+}
+
+# CLEAN+UPHELD 뒤 정착 전에 보던 것 4종을 셸이 보고 한 줄씩 낸다. 표시만 한다 — 모두 spec 성공 기준 밖이라
 # 막으면 run 이 교착된다. 해당 없는 항목(테스트·도구·이슈 변경 없음)은 줄을 내지 않는다. WORKTREE 가 없으면 빈 값.
 presettle_checks() {
   local root host tests out rc counts issues py
@@ -1507,6 +1560,8 @@ presettle_checks() {
       echo "iss-list.py --check: [ERR] $(printf '%s\n' "$out" | grep -c '\[ERR\]')건 (이슈 파일 변경 ${issues}건)"
     fi
   fi
+
+  phpstan_presettle_line "$1" "$root"
 }
 
 # 요청서·참조문서(docs/wbs/issue/request/)는 커밋하지 않는 로컬 폴더라 메인 트리에만 있고, 요청서는 그 경로를
