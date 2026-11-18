@@ -33,7 +33,7 @@ CMD_DIR="$CLAUDE_HOME/custom-plugin/taskflow/commands"
 # 크기 게이트 판정 줄 읽기 — hook(gate-enforce.sh)과 같은 함수를 쓴다. 러너 위치 기준으로
 # 찾으므로 worktree 의 러너는 같은 worktree 의 lib 를 읽는다 (SSOT = custom-plugin/taskflow/hooks/lib/code-loop-gate.sh)
 GATE_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/hooks/lib/code-loop-gate.sh"   # taskflow/bin → taskflow/hooks/lib
-ISSUE_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/code-loop-issue.sh"   # 이슈 문서 상태 전이 + 시트 동기화
+ISSUE_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/code-loop-issue.sh"   # 이슈 문서 기록(읽기만) + 시트 동기화
 . "$GATE_LIB" 2>/dev/null
 AGENT_DIR="$CLAUDE_HOME/custom-plugin/taskflow/agents"
 PERM="${CODE_LOOP_PERM:-auto}"
@@ -1653,7 +1653,7 @@ run_loop() {
     common="$common
 요청에 나오는 상대경로(docs\\wbs\\issue\\request\\…)는 메인 트리 $base_root 기준이다 — worktree 에는 없는 로컬 폴더다. find 로 찾지 말고 $base_root/ 에 붙여 Read 한다."
   fi
-  # 이슈 문서 착수 전이는 spec 보다 먼저 한다. resume 은 첫 기동 때 이미 했다 (요청 원문도 없다)
+  # 이슈 문서 기록은 spec 보다 먼저 한다(메인 트리는 쓰지 않는다). resume 은 첫 기동 때 이미 했다 (요청 원문도 없다)
   if [ -n "$request" ] && [ ! -e "$dir/ISSUE_STARTED" ]; then
     bash "$ISSUE_SH" start "$dir" "$request"
     : > "$dir/ISSUE_STARTED"

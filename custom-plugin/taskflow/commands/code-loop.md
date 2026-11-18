@@ -185,19 +185,18 @@ MM = 1 .. 3   (CODE_LOOP_ADV_CAP, 0 = 무제한)
 
 **머지·push 하지 않는다 (§3).** worktree 와 커밋만 남기고 정착은 사용자가 한다.
 
-## 이슈 문서 상태 전이 — 시작에 한 번, 종료에 한 번
+## 이슈 문서 — 러너는 읽기만 한다 (시작에 기록, 종료에 로그·동기화)
 
-이슈 번호가 정해지고(아래 출처) 기준 레포(BASE_ROOT)에 그 이슈 문서가 있으면 러너가 문서 상태를 맞춘다. 로직은 `bin/code-loop-issue.sh` 하나다.
+이슈 번호가 정해지고(아래 출처) 기준 레포(BASE_ROOT)에 그 이슈 문서가 있으면 러너가 경로를 run 에 기록한다. 로직은 `bin/code-loop-issue.sh` 하나다.
 
-| 시점 | 문서가 pending | progress | resolved |
-|---|---|---|---|
-| **시작** — spec 보다 먼저 | `progress/` 로 `git mv` + frontmatter `상태`·`착수일` + 시트 동기화 | 문서 무변경 | 전이 없음 |
-| **종료** — 완료·미수렴·게이트·반환·중단 전부(EXIT trap) | — | run.log 에 판정·사유 + 시트 동기화, **progress 유지** | — |
+| 시점 | 문서가 pending · progress | resolved |
+|---|---|---|
+| **시작** — spec 보다 먼저 | 경로를 `ISSUE` 에 기록, **문서 무변경** | 기록 없음 |
+| **종료** — 완료·미수렴·게이트·반환·중단 전부(EXIT trap) | run.log 에 판정·사유 + 시트 동기화 | — |
 
-- 시트 동기화(`tools/scripts/wbs-sheet-sync.sh {레포}`)는 실패해도 run 은 계속한다 — 다음 동기화가 문서 기준으로 덮는다.
-- **이력 표(## 6.)는 쓰지 않는다** — 허브가 투입·정착 때 커밋한다. 러너가 메인 트리에 미커밋 행을 남기면 정착 ff 를 막는다. 그래서 이미 progress 인 재run 은 메인 트리를 전혀 건드리지 않고, 첫 투입의 전이(폴더 + frontmatter)만 미커밋으로 남는다 (2026-10-12 사용자 결정).
-- **resolved 로는 옮기지 않는다.** R 으로 나뉜 이슈는 run 1개 끝이 종결이 아니고, 정착·검증하는 쪽(허브)이 옮긴다.
-- **번호 출처는 둘뿐이다 — 명시값 `CODE_LOOP_ISSUE=ISS-N`(`none` 이면 끔) > 요청서 파일명 `request/claude_req<N>…`.** 요청 본문의 `ISS-N` 은 쓰지 않는다 — 배정문 상용구의 남의 번호를 잡으면 남의 pending 이슈를 옮긴다. `claude_feat`·`claude_reqmig`·`claude_reqbundle` 요청은 전이하지 않고, 출처가 없으면 log 1줄만 남긴다. `--resume` 은 착수 전이를 다시 하지 않고(`ISSUE_STARTED`), 종료 로그·동기화는 끝날 때마다 한다.
+- **러너는 메인 트리를 쓰지 않는다** — 폴더 이동·`git mv`·frontmatter·이력 전부. 상태 전이(pending → progress → resolved)는 THINK 계열 커밋 소관이다. 러너가 남긴 staged rename 이 THINK 의 같은 경로 커밋 뒤 develop `merge --ff-only` 를 막았다 (ISS-1344·1345, 2026-11-18 HUB 요청 — 2026-10-12 의 "전이는 러너, 이력은 허브" 분담을 대체).
+- 시트 동기화(`tools/scripts/wbs-sheet-sync.sh {레포}`)는 문서 → 시트 외부 쓰기라 허용한다. 실패해도 run 은 계속한다 — 다음 동기화가 문서 기준으로 덮는다.
+- **번호 출처는 둘뿐이다 — 명시값 `CODE_LOOP_ISSUE=ISS-N`(`none` 이면 끔) > 요청서 파일명 `request/claude_req<N>…`.** 요청 본문의 `ISS-N` 은 쓰지 않는다 — 배정문 상용구의 남의 번호를 잡으면 남의 이슈로 로그·동기화를 남긴다. `claude_feat`·`claude_reqmig`·`claude_reqbundle` 요청은 기록하지 않고, 출처가 없으면 log 1줄만 남긴다. `--resume` 은 시작 기록을 다시 하지 않고(`ISSUE_STARTED`), 종료 로그·동기화는 끝날 때마다 한다.
 - 이슈 상태 규약 SSOT 는 레포 `docs/wbs/issue/README.md` §1(폴더 + frontmatter 를 같이 바꾼다)이다.
 
 ## 재개
@@ -225,7 +224,7 @@ MM = 1 .. 3   (CODE_LOOP_ADV_CAP, 0 = 무제한)
 | 리뷰어 합본 규약 | `custom-plugin/taskflow/references/review-contract.md` §"코드 축" |
 | **러너 (스텝 오케스트레이션 · VERDICT 분기 · 캡 · 재개)** | **`~/.claude/custom-plugin/taskflow/bin/code-loop.sh`** |
 | worktree 생성·정착 | `custom-plugin/git/commands/{create,merge}.md` |
-| 이슈 문서 상태 전이 · 시트 동기화 호출 | `~/.claude/custom-plugin/taskflow/bin/code-loop-issue.sh` |
+| 이슈 문서 기록 · 시트 동기화 호출 | `~/.claude/custom-plugin/taskflow/bin/code-loop-issue.sh` |
 
 ## Changelog
 
