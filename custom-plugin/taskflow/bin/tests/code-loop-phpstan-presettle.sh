@@ -7,7 +7,7 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 STATE_DIR="$TMP/state"; mkdir -p "$STATE_DIR"
 REGRESSION_TIMEOUT_MIN=60
 REGRESSION_LOCK="$STATE_DIR/.regression.lock"
-eval "$(sed -n '/^PHPSTAN_MEMORY=/p;/^PHPSTAN_TIMEOUT_MIN=/p;/^PHPSTAN_CHANGED_RE=/p;/^regression_lock()/,/^}/p;/^regression_unlock()/p;/^regression_run()/,/^}/p;/^phpstan_counts()/,/^}/p;/^phpstan_presettle_line()/,/^}/p' "$SUT")"
+eval "$(sed -n '/^PHPSTAN_MEMORY=/p;/^PHPSTAN_TIMEOUT_MIN=/p;/^PHPSTAN_CHANGED_RE=/p;/^regression_lock()/,/^}/p;/^regression_unlock()/p;/^regression_run()/,/^}/p;/^phpstan_counts()/,/^}/p;/^phpstan_repo_neon()/,/^}/p;/^phpstan_presettle_line()/,/^}/p' "$SUT")"
 pass=0 fail=0
 check() { if [ "$2" = "$3" ]; then pass=$((pass + 1)); echo "   PASS $1"; else fail=$((fail + 1)); echo "   FAIL $1 — 기대 [$2] 실제 [$3]"; fi; }
 

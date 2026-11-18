@@ -572,11 +572,21 @@ phpstan_new_errors() {
 # phpstan.neon(.dist) 의 parameters.paths 목록 (worktree 루트 상대). 파일을 인자로 넘기면 phpstan 은 paths 밖
 # 파일도 분석해 부트스트랩이 닿지 않는 클래스까지 에러로 낸다 — paths 밖은 이 레포가 phpstan 을 적용하는 범위가 아니다.
 # excludePaths 는 여기서 읽지 않는다(phpstan 의 'No files found' 로 판정 — verify_mechanical).
+# 레포의 phpstan 설정 파일 이름(루트 상대) — phpstan 이 자동으로 찾는 순서 그대로. 없으면 빈 출력·rc 1.
+# 설정 유무 판정은 이 함수 하나로 한다(paths 읽기·CI4 임시 설정·정착 전 점검이 같은 목록을 쓴다)
+phpstan_repo_neon() {
+  local n
+  for n in phpstan.neon phpstan.neon.dist phpstan.dist.neon; do
+    [ -f "$1/$n" ] && { printf '%s
+' "$n"; return 0; }
+  done
+  return 1
+}
+
 phpstan_paths() {
-  local neon=""
-  [ -f "$1/phpstan.neon" ] && neon="$1/phpstan.neon"
-  [ -z "$neon" ] && [ -f "$1/phpstan.neon.dist" ] && neon="$1/phpstan.neon.dist"
-  [ -n "$neon" ] || return 0
+  local neon
+  neon=$(phpstan_repo_neon "$1") || return 0
+  neon="$1/$neon"
   awk '
     /^[[:space:]]*paths:[[:space:]]*$/ { match($0, /^[[:space:]]*/); indent = RLENGTH; on = 1; next }
     on && /^[[:space:]]*(#.*)?$/ { next }
@@ -599,6 +609,26 @@ in_phpstan_paths() {
     [ "$p" = . ] && return 0
   done <<< "$paths"
   return 1
+}
+
+# 레포에 phpstan 설정이 없는 CI4 레포용 임시 설정. 설정 없이 돌리면 CI4 전역 함수(lang·config·service…)가
+# function.notFound 로 잡혀 dev 반환과 늘 어긋난다. 레포 설정이 있으면(athena) 아무것도 하지 않는다 — 그 설정이 정본이다.
+# system/Common.php 만 실행(bootstrapFiles)하고, 헬퍼·app/Common.php 는 실행 없이 정의만 읽는다(scan*) — app/Common.php 는
+# timezone assert·define 같은 부작용이 있다. level 은 설정 없이 돌 때와 같은 0 이다(설정 파일이 있으면 level 이 필수).
+# $1 worktree 루트 / $2 neon 을 쓸 디렉토리. 쓸 게 없으면 아무것도 출력하지 않는다. 출력 = neon 경로(-c 인자).
+phpstan_ci4_neon() {
+  local root="$1" out="$2/phpstan-ci4.neon" rootm d
+  phpstan_repo_neon "$root" >/dev/null && return 0
+  [ -f "$root/vendor/codeigniter4/framework/system/Common.php" ] || return 0
+  rootm="$root"; command -v cygpath >/dev/null 2>&1 && rootm=$(cygpath -m "$root")
+  {
+    printf 'parameters:\n\tlevel: 0\n\tbootstrapFiles:\n\t\t- "%s/vendor/codeigniter4/framework/system/Common.php"\n' "$rootm"
+    printf '\tscanDirectories:\n\t\t- "%s/vendor/codeigniter4/framework/system/Helpers"\n' "$rootm"
+    for d in app/Helpers; do if [ -d "$root/$d" ]; then printf '\t\t- "%s/%s"\n' "$rootm" "$d"; fi; done
+    if [ -f "$root/app/Common.php" ]; then printf '\tscanFiles:\n\t\t- "%s/app/Common.php"\n' "$rootm"; fi
+  } > "$out" || return 0
+  command -v cygpath >/dev/null 2>&1 && out=$(cygpath -m "$out")
+  printf '%s\n' "$out"
 }
 
 # dev-$nn.md 의 FILES: 목록에 php -l/php-cs-fixer/phpstan 을 셸이 직접 재실행한다.
@@ -659,7 +689,9 @@ verify_mechanical() {
       # worktree 밖(러너 cwd)에서 돌리면 그 자리의 config(또는 config 없음)를 주워 무관한
       # 클래스까지 "unknown class" 로 뜬다 — 반드시 worktree 루트에서, 그 worktree 자신의
       # phpstan 로 돈다.
-      if ! out=$(cd "$root" && "$phpstan_bin" analyse --no-progress --error-format=raw "$abspath" 2>&1); then
+      local ci4neon; local -a cfg=()
+      ci4neon=$(phpstan_ci4_neon "$root" "$dir"); [ -n "$ci4neon" ] && cfg=(-c "$ci4neon")
+      if ! out=$(cd "$root" && "$phpstan_bin" analyse "${cfg[@]}" --no-progress --error-format=raw "$abspath" 2>&1); then
         local fresh
         if printf '%s\n' "$out" | grep -q 'No files found to analyse' \
            && ! printf '%s\n' "$out" | grep -qE '\.php:[0-9]+:'; then
@@ -1474,9 +1506,7 @@ phpstan_counts() {
 phpstan_presettle_line() {
   local dir="$1" root="$2" neon out wrap tmp mem min rc counts n ids rootm dirm cmd
   [ -f "$root/vendor/bin/phpstan" ] || return 0
-  if [ -f "$root/phpstan.neon" ]; then neon=phpstan.neon
-  elif [ -f "$root/phpstan.neon.dist" ]; then neon=phpstan.neon.dist
-  else return 0; fi
+  neon=$(phpstan_repo_neon "$root") || return 0
   git -C "$root" -c core.quotepath=off status --porcelain --untracked-files=all 2>/dev/null | cut -c4- \
     | sed 's/^.* -> //; s/^"//; s/"$//' | grep -qE "$PHPSTAN_CHANGED_RE" || return 0
 
