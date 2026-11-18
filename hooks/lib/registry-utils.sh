@@ -47,9 +47,25 @@ registry_lock_release() {
   rmdir "$REGISTRY_LOCK" 2>/dev/null || true
 }
 
-registry_sanitize() {
-  # tr 은 바이트 단위다 — \200-\377 을 허용해야 UTF-8 한글 작업명이 slug·path 에 남는다
-  printf '%s' "$1" | LC_ALL=C tr -cd '[:alnum:]/_:.\200-\377-'
+# registry_sanitize_into <변수명> <값> — 허용 밖 ASCII 를 지운 값을 변수에 담는다.
+#   허용 = ASCII 영숫자 · / _ : . - 와 모든 비ASCII(UTF-8 한글 작업명 등). `LC_ALL=C tr -cd '[:alnum:]/_:.\200-\377-'` 와 바이트 동치.
+#   셸 내장만 쓴다 — Git Bash 는 fork 1회가 0.1~0.3초라 tr 파이프를 필드마다 띄우면 5초 hook timeout 을 넘는다.
+#   동치 회귀 = hooks/tests/registry-hook-test.sh
+registry_sanitize_into() {
+  local _rs_in="$2" _rs_out="" _rs_ch _rs_i
+  if [[ "$_rs_in" == *[![:alnum:]/_:.-]* ]]; then
+    for ((_rs_i = 0; _rs_i < ${#_rs_in}; _rs_i++)); do
+      _rs_ch="${_rs_in:_rs_i:1}"
+      case "$_rs_ch" in
+        [[:alnum:]/_:.-]) _rs_out+="$_rs_ch" ;;
+        [[:ascii:]]) ;;
+        *) _rs_out+="$_rs_ch" ;;
+      esac
+    done
+  else
+    _rs_out="$_rs_in"
+  fi
+  printf -v "$1" '%s' "$_rs_out"
 }
 
 registry_init_if_missing() {
@@ -82,7 +98,7 @@ REGISTRY_FS='[[:space:]]*\\|[[:space:]]*'
 
 registry_find() {
   local slug
-  slug="$(registry_sanitize "$1")"
+  registry_sanitize_into slug "$1"
   registry_init_if_missing
   awk -v slug="$slug" -F"$REGISTRY_FS" '
     /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug { print }
@@ -98,8 +114,8 @@ registry_list_active() {
 
 registry_remove() {
   local slug sid
-  slug="$(registry_sanitize "$1")"
-  sid="$(registry_sanitize "$2")"
+  registry_sanitize_into slug "$1"
+  registry_sanitize_into sid "$2"
   registry_init_if_missing
   registry_lock_acquire || return 1
   awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
@@ -110,14 +126,20 @@ registry_remove() {
   return 0
 }
 
+# registry_add <slug> <product> <sid> <cwd> <working_file> [배열_변수명]
+#   같은 slug+sid 행이 있으면 started 를 보존해 갱신하고, 없으면 추가한다 (status=active, last_update=지금).
+#   배열_변수명을 주면 갱신 직전의 같은 slug 행 전부(sid 무관)를 그 배열에 담는다 — 호출부가 타 세션 점유를 판정한다.
+#   REGISTRY 는 awk 1회로 읽는다. 등록 hook(PreToolUse, timeout 5초) 경로라 fork 하나가 곧 지연이다.
 registry_add() {
-  local slug product sid cwd_val wfile started now
-  slug="$(registry_sanitize "$1")"
-  product="$(registry_sanitize "$2")"
-  sid="$(registry_sanitize "$3")"
-  cwd_val="$(registry_sanitize "$4")"
-  wfile="$(registry_sanitize "$5")"
-  now="$(date +'%Y-%m-%d %H:%M')"
+  local slug product sid cwd_val wfile started now scan line
+  if [ -n "${6:-}" ]; then local -n _ra_rows="$6"; else local -a _ra_rows; fi
+  _ra_rows=()
+  registry_sanitize_into slug "$1"
+  registry_sanitize_into product "$2"
+  registry_sanitize_into sid "$3"
+  registry_sanitize_into cwd_val "$4"
+  registry_sanitize_into wfile "$5"
+  printf -v now '%(%Y-%m-%d %H:%M)T' -1
   started="$now"
 
   [ -z "$slug" ] && { echo "[registry-utils] slug empty" >&2; return 1; }
@@ -127,20 +149,23 @@ registry_add() {
   registry_init_if_missing
   registry_lock_acquire || return 1
 
-  # 동일 slug+sid 존재 시 = update (started 보존, last_update 갱신)
-  local existing
-  existing="$(awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
-    /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug && $4 == sid { print $5; exit }
-  ' "$REGISTRY_PATH" 2>/dev/null)"
-
-  if [ -n "$existing" ]; then
-    started="$existing"
-  fi
-
-  awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
-    /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug && $4 == sid { next }
+  # 한 번 읽어 둘로 나눈다 — 같은 slug+sid 행을 뺀 표는 stdout(→ tmp), 같은 slug 행과 보존할 started 는 fd 3(→ scan).
+  # 같은 slug+sid 행이 여럿이면 첫 행의 started 를 쓴다.
+  scan="$(awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
+    /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug {
+      print > "/dev/fd/3"
+      if ($4 == sid) { if (!found) { found = 1; kept = $5 }; next }
+    }
     { print }
-  ' "$REGISTRY_PATH" >"$REGISTRY_PATH.tmp"
+    END { print "STARTED " kept > "/dev/fd/3" }
+  ' "$REGISTRY_PATH" 3>&1 >"$REGISTRY_PATH.tmp" 2>/dev/null)"
+  while IFS= read -r line; do
+    case "$line" in
+      'STARTED '*) [ -n "${line#STARTED }" ] && started="${line#STARTED }" ;;
+      '|'*) _ra_rows+=("$line") ;;
+    esac
+  done <<<"$scan"
+
   printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' \
     "$slug" "$product" "$sid" "$started" "$now" "active" "$cwd_val" "$wfile" \
     >>"$REGISTRY_PATH.tmp"
@@ -157,12 +182,12 @@ registry_add() {
 #   stdout: CLAIMED:<slug> (신규 점유) / ALREADY:<sid> (본인 재claim) / TAKEN:<other_sid> (타 sid 점유 — 같은 slug 또는 부모 task·자식 step 관계) / ERR:<사유>
 registry_claim() {
   local slug product sid cwd_val wfile now started other existing_started
-  slug="$(registry_sanitize "$1")"
-  product="$(registry_sanitize "$2")"
-  sid="$(registry_sanitize "$3")"
-  cwd_val="$(registry_sanitize "$4")"
-  wfile="$(registry_sanitize "$5")"
-  now="$(date +'%Y-%m-%d %H:%M')"
+  registry_sanitize_into slug "$1"
+  registry_sanitize_into product "$2"
+  registry_sanitize_into sid "$3"
+  registry_sanitize_into cwd_val "$4"
+  registry_sanitize_into wfile "$5"
+  printf -v now '%(%Y-%m-%d %H:%M)T' -1
   [ -z "$slug" ] && { echo "ERR:slug-empty"; return 1; }
   [[ "$slug" =~ ^-+$ ]] && { echo "ERR:slug-dash-only"; return 1; }
   [ -z "$sid" ]  && { echo "ERR:sid-empty"; return 1; }
@@ -217,11 +242,11 @@ registry_claim() {
 
 registry_update() {
   local slug sid status now
-  slug="$(registry_sanitize "$1")"
-  sid="$(registry_sanitize "$2")"
+  registry_sanitize_into slug "$1"
+  registry_sanitize_into sid "$2"
   status="${3:-active}"
-  status="$(registry_sanitize "$status")"
-  now="$(date +'%Y-%m-%d %H:%M')"
+  registry_sanitize_into status "$status"
+  printf -v now '%(%Y-%m-%d %H:%M)T' -1
 
   registry_init_if_missing
   registry_lock_acquire || return 1
@@ -248,18 +273,18 @@ SESSIONS_DIR="${SESSIONS_DIR:-$HOME/.claude/state/sessions}"
 
 session_lock_create() {
   local slug sid lock_dir lock_file
-  slug="$(registry_sanitize "$1")"
-  sid="$(registry_sanitize "$2")"
+  registry_sanitize_into slug "$1"
+  registry_sanitize_into sid "$2"
   lock_dir="$SESSIONS_DIR/$slug"
   lock_file="$lock_dir/$sid.lock"
-  mkdir -p "$lock_dir"
+  [ -d "$lock_dir" ] || mkdir -p "$lock_dir"
   : >"$lock_file"
 }
 
 session_lock_touch() {
   local slug sid lock_file
-  slug="$(registry_sanitize "$1")"
-  sid="$(registry_sanitize "$2")"
+  registry_sanitize_into slug "$1"
+  registry_sanitize_into sid "$2"
   lock_file="$SESSIONS_DIR/$slug/$sid.lock"
   [ -f "$lock_file" ] && touch "$lock_file" 2>/dev/null
   return 0
@@ -267,8 +292,8 @@ session_lock_touch() {
 
 session_lock_remove() {
   local slug sid lock_file lock_dir
-  slug="$(registry_sanitize "$1")"
-  sid="$(registry_sanitize "$2")"
+  registry_sanitize_into slug "$1"
+  registry_sanitize_into sid "$2"
   lock_dir="$SESSIONS_DIR/$slug"
   lock_file="$lock_dir/$sid.lock"
   [ -f "$lock_file" ] && rm -f "$lock_file" 2>/dev/null
@@ -289,9 +314,9 @@ session_lock_list_stale() {
 # 각 registry_update 가 자체 lock acquire/release (slug 추출은 lock 밖). stdout = 결과 1줄.
 registry_release_session() {
   local sid status slugs slug released=0
-  sid="$(registry_sanitize "$1")"
+  registry_sanitize_into sid "$1"
   status="${2:-paused}"
-  status="$(registry_sanitize "$status")"
+  registry_sanitize_into status "$status"
   [ -z "$sid" ] && { echo "[registry-utils] release_session: sid empty"; return 1; }
 
   registry_init_if_missing
