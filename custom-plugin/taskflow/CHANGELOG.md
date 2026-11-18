@@ -45,6 +45,10 @@
 - 2026-05-13: worktree-first 확장
 - 2026-06-05: QA 게이트 연동
 
+## bin/think-oneshot.sh
+
+- 2026-11-18: **신설 — THINK 헤드리스 1단계 시범** (사용자 결정, HUB 전달 「좁은 1단계만 지금 시범」). 결정·결과 기록과 ISS 등재 요청 1건을 `claude -p` 1회(opus·xhigh 고정)로 처리한다. 모델은 전용 worktree `wip/think-oneshot` 에서 문서만 고치고, 커밋 규칙(모델 커밋 금지·허용 경로·domain-map 행·ISS-LIST 재생성 `--check`·PII 가드·Docblock·develop 조상 SHA·`docs(wbs): ` 72자·run ID·서명 줄 금지)은 셸 게이트가 강제한다. develop 반영은 `settle` 로 분리했다 — 측정 창 상태는 메시지로만 오므로 HUB 가 부른다. 근거 실측: THINK 요청 201건 중 순수 판정 약 10%, 첫 회신 중앙값 8.7분. 동반: `claude_with_timeout` 을 `bin/lib/claude-run.sh` 로 옮겨 code-loop 와 공유. 회귀 = `bin/tests/think-oneshot-test.sh`
+
 ## commands/code-loop.md
 
 - 2026-11-12: **셸 회귀 게이트 fail-closed** (HUB 경유 사용자 승인, THINK 실측). 접두가 phpunit·pytest 인 REGRESSION 줄을 해석하지 못해도 건너뛰고 `REGRESSION_RESULT: GREEN` 을 써서, run 2개가 회귀를 0 회 돌리고 GREEN 이었다(10-20 FEAT-002-01-02 = 큰따옴표 안 `|` · 11-11 ISS-1280 보완 1 = 미치환 `<run 디렉토리>`). ① 해석 불가 또는 실행 0 → `BROKEN` + `BLOCKED.md` + 종료 `77`. dev 는 00-spec 을 못 고치므로 RED(dev 재진입)로 두지 않는다. BROKEN 은 resume 때 재사용하지 않는다 ② `<run 디렉토리>` → run 디렉토리 자동 치환 ③ `safe_cmd_with_prefix` — 큰따옴표 안 `;&|<>` 는 리터럴(`$(`·백틱은 계속 거부). 함께 닫는다: 닫히지 않은 큰따옴표 거부(그대로면 bash 문법 오류 → RED → dev 소진), 큰따옴표 밖 `$'…'` 거부(안의 `\'` 를 상태기계가 따옴표 닫힘으로 오인해 `;` 뒤 명령이 실행됐다 — cold 리뷰 실행 재현). 과거 고유 REGRESSION 줄 250개 중 거부 3개가 정확히 위 두 꼴이고, 설명문 11개는 접두가 없다. REGRESSION 줄이 있는 spec 325개 중 명령 0 개인 spec 은 0 개라 새 규칙이 과거 run 을 멈췄을 경우는 없다. 회귀 = dryrun `AT2`
