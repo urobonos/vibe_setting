@@ -19,8 +19,9 @@ check() {
 }
 
 FN="$TMP/fn.sh" REPO="$TMP/repo"
-awk '/^mutation_scratch_prepare\(\) \{/,/^}/' "$SUT" > "$FN"
-awk '/^mutation_scratch_remove\(\) \{/,/^}/' "$SUT" >> "$FN"
+for f in mutation_split mutation_scratch_copy_ignored mutation_scratch_prepare mutation_scratch_remove; do
+  awk -v h="$f() {" 'index($0, h) == 1 {p=1} p {print} p && /^}/ {p=0}' "$SUT" >> "$FN"
+done
 git -C "$TMP" init -q repo
 echo a > "$REPO/a"; git -C "$REPO" add a 2>/dev/null
 git -C "$REPO" -c user.email=t@t -c user.name=t commit -qm init
@@ -28,7 +29,7 @@ echo b > "$REPO/a"
 
 echo "== A. 소유 표시는 루프 서브셸 PID(\$BASHPID) — 호출 셸 PID(\$\$) 가 아니다 =="
 check "owner.pid 가 BASHPID" 1 "$(grep -c 'echo "\$BASHPID" > "\$(dirname "\$scratch")/owner.pid"' "$SUT")"
-check "회귀 잠금 pid 가 BASHPID" 1 "$(grep -c 'echo "\$BASHPID" > "\$REGRESSION_LOCK/pid"' "$SUT")"
+check "회귀 잠금 pid 가 BASHPID" 1 "$(grep -c 'echo "\$BASHPID" > "\$REGRESSION_LOCK/pid"' "$(dirname "$SUT")/lib/regression-lock.sh")"
 
 # 러너 A: 실 러너처럼 서브셸에서 스크래치를 잡고, 호출 셸은 먼저 끝난다. $1 = 소유 표시 식
 runner_a() {

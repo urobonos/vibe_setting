@@ -1284,18 +1284,9 @@ regression_unparsed_reason() {
   esac
 }
 
-regression_lock() {
-  local p
-  until mkdir "$REGRESSION_LOCK" 2>/dev/null; do
-    p=$(cat "$REGRESSION_LOCK/pid" 2>/dev/null)
-    if [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; then
-      rm -f "$REGRESSION_LOCK/pid"; rmdir "$REGRESSION_LOCK" 2>/dev/null; continue
-    fi
-    sleep 10
-  done
-  echo "$BASHPID" > "$REGRESSION_LOCK/pid"   # 루프 서브셸 — $$(호출 셸)가 먼저 죽으면 남이 잠금을 뺏는다
-}
-regression_unlock() { rm -f "$REGRESSION_LOCK/pid"; rmdir "$REGRESSION_LOCK" 2>/dev/null; }
+# 잠금은 THINK 측정 스크립트와 같은 공용 lib — 같은 샌드박스 DB 를 쓰는 회귀·측정을 하나로 직렬화한다
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/regression-lock.sh" \
+  || { echo "!!! lib/regression-lock.sh 를 못 읽었다 — 잠금 없이 회귀를 돌리지 않는다" >&2; exit 1; }
 
 # $1 worktree / $2 명령 / $3 출력 파일 / $4 상한(분, 생략 시 REGRESSION_TIMEOUT_MIN).
 # 상한을 넘기면 124 — claude_with_timeout 과 같은 이유로 winpid 트리째 끊는다
