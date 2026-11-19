@@ -1020,8 +1020,9 @@ verify_mutations() {
     return "$fail"
   fi
   scratch="$(mktemp -d)/code-loop-mut"
-  # 소유 표시 — 다른 run 의 고아 청소가 이 러너가 살아 있는 동안은 이 스크래치를 건너뛴다
-  echo "$$" > "$(dirname "$scratch")/owner.pid"
+  # 소유 표시 — 다른 run 의 고아 청소가 이 러너가 살아 있는 동안은 이 스크래치를 건너뛴다.
+  # $$ 가 아니라 $BASHPID — 루프는 서브셸이라 $$(호출 셸)가 먼저 죽으면 남이 살아 있는 스크래치를 지운다
+  echo "$BASHPID" > "$(dirname "$scratch")/owner.pid"
   { echo "# 셸 변이 검증 (dev-$nn)"; echo; } > "$report"
   local why errlog
   errlog=$(mktemp)
@@ -1262,7 +1263,7 @@ regression_lock() {
     fi
     sleep 10
   done
-  echo "$$" > "$REGRESSION_LOCK/pid"
+  echo "$BASHPID" > "$REGRESSION_LOCK/pid"   # 루프 서브셸 — $$(호출 셸)가 먼저 죽으면 남이 잠금을 뺏는다
 }
 regression_unlock() { rm -f "$REGRESSION_LOCK/pid"; rmdir "$REGRESSION_LOCK" 2>/dev/null; }
 

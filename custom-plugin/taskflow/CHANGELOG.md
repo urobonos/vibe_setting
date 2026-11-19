@@ -51,6 +51,8 @@
 
 ## commands/code-loop.md
 
+- 2026-11-19: **변이 스크래치·회귀 잠금 소유 PID 를 `$BASHPID` 로** (HUB 제안 · THINK 분석, ISS-1306 mut-04 `judged=0 invalid=54`). 루프는 `tee_run` 의 서브셸이라 `$$`(호출 셸)가 먼저 죽으면 다른 run 의 고아 청소가 살아 있는 스크래치를 지우고, 회귀 잠금도 뺏긴다. 실측: 호출 셸 종료 시 `$$` 소유 = 지워짐, `$BASHPID` = 생존. 제안된 basename 유일화는 하지 않음 — 같은 이름 동시 add/remove 165회 실패 0(재현 안 됨). 테스트 `tests/code-loop-mut-owner.sh` 8건(`$$` 대조군 포함, 고정 sleep 대신 완료 신호 대기 — 리뷰가 부하 중 대조군 불안정 지적).
+
 - 2026-11-18: **이슈 문서 — 러너는 읽기만** (HUB 요청, 사용자 「밤새 진행 가능한 건 전부 진행」 범위). `code-loop-issue.sh start` 의 pending → progress `git mv`·frontmatter 수정·착수 동기화를 뺐다. 러너가 메인 트리에 남긴 staged rename 이 THINK 의 같은 경로 커밋 뒤 develop ff 를 막았다(ISS-1344 run 20261118-151352 · ISS-1345 run 20261118-162907). 이제 pending/progress 어디에 있든 경로만 기록하고, 종료 로그·시트 동기화는 그대로. 상태 전이는 THINK 계열 커밋 소관 — 2026-10-12 분담을 대체. 테스트: `tests/code-loop-issue-test.sh` 가 index 포함 메인 트리 무변경을 검사.
 
 - 2026-11-18: **셸 재검증 phpstan — 설정 없는 CI4 레포에 임시 설정** (HUB 경유 사용자 결정 「GLOBAL-SETTING 진행」, ISS-1302 BE run 2회 재현). 레포에 phpstan 설정이 없으면 `lang`·`config`·`service` 등 CI4 전역 함수가 function.notFound 로 잡혀 dev 반환과 늘 어긋났다. `phpstan_ci4_neon` 이 run 디렉토리에 level 0 + `system/Common.php` bootstrap + 헬퍼·`app/Common.php` scan 설정을 써서 `-c` 로 넘긴다. 레포 설정이 있으면 그대로. 설정 파일 판정은 `phpstan_repo_neon` 하나로 모으고 `phpstan.dist.neon` 도 인식(리뷰 지적). 백엔드 app 전체 실측: function.notFound 2814→11(남은 11건은 실제 미정의), 나머지 오류 목록 diff 0. 테스트 `tests/code-loop-phpstan-ci4.sh` 18건.
