@@ -180,18 +180,6 @@ move_working_to_tasks() {
   done
   [ "$moved_steps" -gt 0 ] && echo "[working-lifecycle] ✓ step 분배: ${moved_steps}건 → tasks/$yyyymmdd/$task_name/steps/" >&2
 
-  # Active Task Registry — 동일 slug 모든 entry + lock 일괄 정리 (작업 완료 신호)
-  if [ -n "${REGISTRY_PATH:-}" ] && [ -f "$REGISTRY_PATH" ]; then
-    awk -v slug="$task_name" -F"${REGISTRY_FS:-[[:space:]]*\\|[[:space:]]*}" '
-      /^\|/ && $2 != "slug" && $2 !~ /^-+$/ && $2 == slug { next }
-      { print }
-    ' "$REGISTRY_PATH" >"$REGISTRY_PATH.tmp" 2>/dev/null && mv "$REGISTRY_PATH.tmp" "$REGISTRY_PATH" 2>/dev/null
-  fi
-  if [ -n "${SESSIONS_DIR:-}" ] && [ -d "$SESSIONS_DIR/$task_name" ]; then
-    rm -f "$SESSIONS_DIR/$task_name"/*.lock 2>/dev/null
-    rmdir "$SESSIONS_DIR/$task_name" 2>/dev/null || true
-  fi
-
   # history.md 갱신 — reverse chronological insert (최신 위). 오늘 헤더가 있으면 그 섹션 안에
   # 정확히 insert 하고, 없으면 파일 상단에 새 섹션을 만든다 — 파일 끝에 append 하면 다른 날짜
   # 섹션 안에 entry 가 섞여 들어간다.
@@ -315,6 +303,19 @@ PYEOF
       fi
     done <<< "$meta_docs_raw"
     rm -f "$prop_py_file" 2>/dev/null
+  fi
+
+  # lock 대기가 hook timeout 에 잘려도 history·summary 는 이미 끝난 뒤이게 마지막에 둔다
+  # Active Task Registry — 동일 slug 모든 entry + lock 일괄 정리 (작업 완료 신호)
+  #   REGISTRY 쓰기는 lib 한 곳(lock + 소유자별 임시 파일)에서만 — lib 를 못 읽었으면 행 정리는 건너뛴다 (lock 없는 쓰기 금지)
+  if declare -F registry_remove_slug >/dev/null; then
+    # 대기 예산 4회 = 정상 임계 구역(awk+mv, 130행) 뒤 대기자 실측 최대 2회째 획득(fork 0.1~1.2초, 40회)의 2배 — 기본 50회면 일괄 이동이 파일마다 수십 초를 쓴다
+    REGISTRY_LOCK_RETRIES=4 registry_remove_slug "$task_name" 2>/dev/null ||
+      echo "[working-lifecycle] REGISTRY 행 정리 못 함 (lock 대기 초과) — '$task_name' 행 잔존" >&2
+  fi
+  if [ -n "${SESSIONS_DIR:-}" ] && [ -d "$SESSIONS_DIR/$task_name" ]; then
+    rm -f "$SESSIONS_DIR/$task_name"/*.lock 2>/dev/null
+    rmdir "$SESSIONS_DIR/$task_name" 2>/dev/null || true
   fi
 
   echo "[working-lifecycle] ✓ 이동: $filename → tasks/$yyyymmdd/$task_name/${date_part}-${task_name}-unified.md" >&2

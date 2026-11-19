@@ -60,8 +60,8 @@ dispatch_lock_acquire() {
   local i=0
   while ! mkdir "$DISPATCH_LOCK" 2>/dev/null; do
     # stale steal (backlog dispatch-lock-stale-leak): acquire 후 rmdir 전 프로세스 즉사 시
-    #   lock 이 영구 잔존해 전 세션 DISPATCH CRUD 를 동결시킬 수 있다. mtime TTL 로 회수한다 (registry-utils 와 동일 패턴,
-    #   Git Bash kill -0 PID liveness 불확실 → mtime 방식). mkdir atomic 으로 회수 race 안전.
+    #   lock 이 영구 잔존해 전 세션 DISPATCH CRUD 를 동결시킬 수 있다. mtime TTL 로 회수한다 (backlog-lifecycle 과 같은 패턴.
+    #   registry-utils 는 소유자 PID 기록 + kill -0 판정으로 옮겼다 — 이 lock 의 이전은 별건). mkdir atomic 으로 회수 race 안전.
     if [ -d "$DISPATCH_LOCK" ] && find "$DISPATCH_LOCK" -maxdepth 0 -mmin "+$DISPATCH_LOCK_TTL_MIN" 2>/dev/null | grep -q .; then
       rmdir "$DISPATCH_LOCK" 2>/dev/null
       echo "[dispatch-utils] stale lock 회수 (>${DISPATCH_LOCK_TTL_MIN}min orphan): $DISPATCH_LOCK" >&2

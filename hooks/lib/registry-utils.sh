@@ -8,6 +8,7 @@
 #   registry_add "slug" "product" "session_id" "cwd" "working_file"
 #   registry_update "slug" "session_id" [status]
 #   registry_remove "slug" "session_id"
+#   registry_remove_slug "slug"           # sid 무관 같은 slug 전부 (작업 완료 이동)
 #   registry_find "slug"                # 다른 sid 점유 감지용
 #   registry_list_active                  # status=active 전체
 #   registry_mark_stale "slug" "session_id"
@@ -19,14 +20,25 @@
 #
 #   회수 판정은 셸 내장만 쓴다 (글롭·파라미터 확장·kill -0·$EPOCHSECONDS·리다이렉션) — 이 PC 는 부하 시 fork 1회가 1초를 넘어
 #   대기 루프에 프로세스를 하나 넣을 때마다 hook timeout(5초) 안의 재시도가 그만큼 준다.
-#     소유자가 모두 죽었거나(kill -0 실패) TTL 을 넘었다 → 즉시 회수
+#     소유자가 모두 죽었거나(kill -0 실패) TTL 을 넘었다 → 즉시 회수. 판정은 한 곳 — 하나라도 살아 있으면 대기, 아니면 본 소유자 전부가 회수 대상
 #     소유자 파일이 없다(mkdir 직후 기록 전에 죽음) → 가장 오래된 s.* 가 OWNERLESS_SEC 를 넘으면 회수.
 #       디렉토리 mtime 은 stat/find fork 가 필요해 관측 시각으로 잰다 — 시계는 생성이 아니라 첫 관측부터 간다.
-#   회수 = 판정한 그 파일을 이름으로 rm. 이름이 고유해 같은 orphan 을 여럿이 동시에 회수해도 성공은 1명이다.
-#     성공한 쪽은 디렉토리를 지우지 않고 자기 소유자 파일을 써서 이어받는다 — 디렉토리가 비는 틈이 없어
-#     늦게 도착한 회수자가 그 사이 생긴 남의 새 lock 을 지울 일이 없다.
-#   획득·이어받기 공통: 소유자 파일을 쓴 뒤 o.* 가 내 것 하나뿐일 때만 성공, 아니면 내 파일을 지우고 양보한다.
+#   단독 소유 = 쓰고-확인: 내 소유자 파일을 새로 쓴 뒤 o.* 가 내 것 하나뿐일 때만 성공, 아니면 내 파일을 지우고 양보한다 (획득·회수 공통).
+#     확인을 통과한 산 소유자 파일은 누구도 이름을 바꾸거나 지우지 않으므로(TTL 회수 제외) 둘이 함께 통과하지 못한다.
+#   회수 = 내 소유자 파일 먼저 → 판정한 비생존 소유자 파일 전부(죽은 소유자의 임시 파일 포함)나 가장 오래된 표식을 rm 1회로 삭제 → 확인.
+#     rename 하지 않는다 — Windows rename 은 핸들 기반이라, 늦게 실행된 남의 rename 이 확인을 끝낸 산 소유자 파일의 이름을 바꿀 수 있다
+#     (같은 파일의 mv 가 두 번 성공한 실측). 늦게 실행된 남의 rm 은 이미 지운 파일 객체에만 닿는다.
+#     내 파일이 비생존 파일보다 먼저 생겨 소유자 0개 구간이 없다 — 회수자가 바로 죽어도(hook timeout) "소유자 없음" 30초가 아니라
+#     죽은 소유자로 즉시 다시 회수된다. 디렉토리는 지우지 않고 이어받는다. 동시 회수자는 서로의 파일을 보고 함께 양보할 수 있다 —
+#     다음 재시도에서 수렴한다. 회수 기록은 확인을 통과한 쪽만 남긴다.
 #   해제 = o.<내 토큰> 이 있을 때만 rm -d (내 파일 → 표식 → 디렉토리, 빈 디렉토리만 지운다). 남의 o.* 는 건드리지 않는다.
+#
+# 전제와 한계 — "소유자 bash 가 죽으면 임계 구역도 끝났다"는 MSYS 에서 성립하지 않는다.
+#   소유자만 종료돼도, Claude Code 처럼 트리째(taskkill /T /F) 종료돼도 자식(awk·mv)이 살아남을 수 있다 (custom-plugin/taskflow/bin/lib/claude-run.sh 주석과 같은 현상).
+#   그래서 REGISTRY 임시 파일은 소유자별(REGISTRY.md.tmp.<토큰>)이다 — 살아남은 자식이 다음 소유자가 쓰는 중인 파일을 게시하지 못한다.
+#   죽은 소유자(dead)를 회수하면 그 토큰의 임시 파일이 남아 있을 때만 같은 rm 으로 지운다. ttl(소유자 생존)·malformed(토큰 불명)는 건드리지 않는다.
+#   남는 창 = TTL 회수(설계 — 살아 있어도 TTL 을 넘긴 소유자는 회수한다) · 이미 떠 있던 고아 자식 mv 가 완결된 옛 스냅샷을 게시해
+#     그 사이 갱신 1건이 사라지는 것 (표가 잘리지는 않는다).
 
 REGISTRY_PATH="${REGISTRY_PATH:-$HOME/.claude/docs/working/REGISTRY.md}"
 REGISTRY_LOCK="${REGISTRY_LOCK:-/tmp/claude-registry.lock.d}"
@@ -55,11 +67,13 @@ _registry_lock_drop() {
   return 0
 }
 
-# _registry_lock_claim <lock_dir> <token> — 소유자 파일을 쓰고 o.* 가 그것 하나뿐이면 0.
-#   아니면(회수 경쟁·지연 기록으로 남의 소유자 파일이 같이 있음) 내 파일을 지우고 1 — 둘이 동시에 쥐지 않는다.
+# _registry_lock_claim <lock_dir> <token> [지울 파일...] — 소유자 파일을 새로 쓰고, 회수면 그 뒤에 판정한 비생존 파일·표식을 rm 1회로
+#   지운 다음, o.* 가 내 것 하나뿐이면 0 (쓰고-확인). 아니면(동시 회수·늦은 기록으로 남의 소유자 파일이 같이 있음)
+#   내 파일을 지우고 1 — 둘이 동시에 쥐지 않는다.
 _registry_lock_claim() {
   local -a own
   printf '%s\n' "${0##*/}" 2>/dev/null >"$1/o.$2" || return 1
+  [ "$#" -gt 2 ] && rm -f -- "${@:3}" 2>/dev/null
   own=("$1"/o.*)
   if [ "${#own[@]}" -eq 1 ] && [ "${own[0]}" = "$1/o.$2" ]; then
     _REGISTRY_LOCK_TOKEN="$2"
@@ -69,10 +83,17 @@ _registry_lock_claim() {
   return 1
 }
 
+# _registry_lock_note <lock_dir> <사유> <log_event 필드> — 회수 기록(stderr + log_event) 형식을 한 곳에 둔다. 확인을 통과한 회수자만 부른다.
+_registry_lock_note() {
+  echo "[registry-utils] lock 회수 ($2): $1" >&2
+  declare -F log_event >/dev/null && log_event "registry-lock" "reclaim" "$3 by_pid=$BASHPID by_script=${0##*/}"
+  return 0
+}
+
 registry_lock_acquire() {
-  local L="$REGISTRY_LOCK" i=0 nonce f n pid ep live why scr oldep
+  local L="$REGISTRY_LOCK" i=0 nonce f n pid ep w live scr oldep k age
   local ttl=$((REGISTRY_LOCK_TTL_MIN * 60))
-  local -a own mk
+  local -a own mk vic vmsg vlog
   # 토큰 = <pid>.<잡은 시각>.<nonce> — 시각은 claim 순간에 붙인다 (대기 시간이 TTL 에 들어가지 않게)
   printf -v nonce '%s%s' "${EPOCHREALTIME#*[.,]}" "$RANDOM"
   while :; do
@@ -81,24 +102,23 @@ registry_lock_acquire() {
     else
       own=("$L"/o.*); [ -e "${own[0]-}" ] || own=()
       if [ "${#own[@]}" -gt 0 ]; then
-        live=0
+        # 생존 판정은 여기 한 곳 — 하나라도 살아 있으면 대기. 모두 비생존이면 본 소유자 전부를 사유와 함께 회수 대상(vic)에 담는다
+        live=0; vic=(); vmsg=(); vlog=()
         for f in "${own[@]}"; do
           n=${f##*/o.}; pid=${n%%.*}; n=${n#*.}; ep=${n%%.*}
-          [[ $pid =~ ^[0-9]+$ && $ep =~ ^[0-9]+$ ]] || continue   # 형식 밖 이름 = 죽은 소유자로 본다
-          if kill -0 "$pid" 2>/dev/null && [ $((EPOCHSECONDS - ep)) -lt "$ttl" ]; then live=1; break; fi
-        done
-        if [ "$live" -eq 0 ]; then
-          f=${own[0]}; n=${f##*/o.}; pid=${n%%.*}; n=${n#*.}; ep=${n%%.*}
-          if ! [[ $pid =~ ^[0-9]+$ && $ep =~ ^[0-9]+$ ]]; then why=malformed; ep=$EPOCHSECONDS
-          elif kill -0 "$pid" 2>/dev/null; then why=ttl
-          else why=dead; fi
+          if ! [[ $pid =~ ^[0-9]+$ && $ep =~ ^[0-9]+$ ]]; then w=malformed; ep=$EPOCHSECONDS   # 형식 밖 이름
+          elif ! kill -0 "$pid" 2>/dev/null; then w=dead
+          elif [ $((EPOCHSECONDS - ep)) -ge "$ttl" ]; then w=ttl
+          else live=1; break; fi
           scr=""; read -r scr 2>/dev/null <"$f"   # 2> 를 먼저 — 경쟁자가 먼저 지웠을 때 오류 메시지를 막는다
-          if rm -- "$f" 2>/dev/null; then
-            echo "[registry-utils] lock 회수 ($why: pid=$pid script=${scr:-?} 보유 $((EPOCHSECONDS - ep))s): $L" >&2
-            declare -F log_event >/dev/null && log_event "registry-lock" "reclaim" \
-              "why=$why owner_pid=$pid owner_script=${scr:-?} held=$((EPOCHSECONDS - ep))s by_pid=$BASHPID by_script=${0##*/}"
-            [ "${#own[@]}" -eq 1 ] && _registry_lock_claim "$L" "$BASHPID.$EPOCHSECONDS.$nonce" && return 0
-          fi
+          age=$((EPOCHSECONDS - ep)); vic+=("$f")
+          vmsg+=("$w: pid=$pid script=${scr:-?} 보유 ${age}s"); vlog+=("why=$w owner_pid=$pid owner_script=${scr:-?} held=${age}s")
+          # 죽은 소유자의 임시 파일 — 살아남은 자식 mv 가 나중에 옛 스냅샷을 게시하지 못하게 같은 rm 으로 지운다 (있을 때만)
+          [ "$w" = dead ] && [ -e "$REGISTRY_PATH.tmp.${f##*/o.}" ] && vic+=("$REGISTRY_PATH.tmp.${f##*/o.}")
+        done
+        if [ "$live" -eq 0 ] && _registry_lock_claim "$L" "$BASHPID.$EPOCHSECONDS.$nonce" "${vic[@]}"; then
+          for k in "${!vmsg[@]}"; do _registry_lock_note "$L" "${vmsg[k]}" "${vlog[k]}"; done   # 회수 기록은 확인을 통과했을 때만 — 양보한 쪽은 남기지 않는다
+          return 0
         fi
       elif [ -d "$L" ]; then
         mk=("$L"/s.*); [ -e "${mk[0]-}" ] || mk=()
@@ -110,11 +130,11 @@ registry_lock_acquire() {
             ep=${n##*/s.}; ep=${ep%%.*}; [[ $ep =~ ^[0-9]+$ ]] || ep=0
             if [ -z "$oldep" ] || [ "$ep" -lt "$oldep" ]; then oldep=$ep; f=$n; fi
           done
-          if [ $((EPOCHSECONDS - oldep)) -ge "$REGISTRY_LOCK_OWNERLESS_SEC" ] && rm -- "$f" 2>/dev/null; then
-            echo "[registry-utils] lock 회수 (ownerless: 소유자 기록 없음 $((EPOCHSECONDS - oldep))s): $L" >&2
-            declare -F log_event >/dev/null && log_event "registry-lock" "reclaim" \
-              "why=ownerless seen=$((EPOCHSECONDS - oldep))s by_pid=$BASHPID by_script=${0##*/}"
-            _registry_lock_claim "$L" "$BASHPID.$EPOCHSECONDS.$nonce" && return 0
+          if [ $((EPOCHSECONDS - oldep)) -ge "$REGISTRY_LOCK_OWNERLESS_SEC" ] &&
+            _registry_lock_claim "$L" "$BASHPID.$EPOCHSECONDS.$nonce" "$f"; then
+            age=$((EPOCHSECONDS - oldep))
+            _registry_lock_note "$L" "ownerless: 소유자 기록 없음 ${age}s" "why=ownerless seen=${age}s"
+            return 0
           fi
         fi
       fi
@@ -201,16 +221,45 @@ registry_list_active() {
   ' "$REGISTRY_PATH" 2>/dev/null
 }
 
+# 쓰기 = lock 을 쥔 채 내 토큰 이름의 임시 파일(REGISTRY.md.tmp.<토큰>)에 쓰고 mv 로 게시한다.
+#   고정 이름이면 죽은 소유자의 살아남은 자식(mv)이 다음 소유자가 쓰는 중인 파일을 게시해 표가 잘린다 (lock 절 "전제와 한계").
+# _registry_tmp_drop <tmp> — 게시하지 못하고 남은 내 임시 파일을 지운다 (소유자별 이름이라 남기면 쌓인다). 정상 경로는 fork 0.
+_registry_tmp_drop() {
+  [ -e "$1" ] || return 0
+  rm -- "$1" 2>/dev/null
+  return 0
+}
+
 registry_remove() {
-  local slug sid
+  local slug sid tmp
   registry_sanitize_into slug "$1"
   registry_sanitize_into sid "$2"
   registry_init_if_missing
   registry_lock_acquire || return 1
+  tmp="$REGISTRY_PATH.tmp.$_REGISTRY_LOCK_TOKEN"
   awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
     /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug && $4 == sid { next }
     { print }
-  ' "$REGISTRY_PATH" >"$REGISTRY_PATH.tmp" && mv "$REGISTRY_PATH.tmp" "$REGISTRY_PATH"
+  ' "$REGISTRY_PATH" >"$tmp" && mv "$tmp" "$REGISTRY_PATH"
+  _registry_tmp_drop "$tmp"
+  registry_lock_release
+  return 0
+}
+
+# registry_remove_slug <slug> — slug 가 같은 행을 sid 무관하게 모두 지운다 (작업 완료 = working-lifecycle 이동 신호).
+#   registry_remove(slug+sid) 는 그대로 두고 함수를 나눈다 — sid 를 비워 부르면 남의 세션 행까지 지우는 식의 의미 확장을 만들지 않는다.
+#   REGISTRY 가 없으면 만들지 않는다(지울 것이 없다). 빈 slug·대시뿐인 slug 는 지우지 않는다 (구분자 행과 구별 불가 — add 도 거부).
+registry_remove_slug() {
+  local slug tmp
+  registry_sanitize_into slug "$1"
+  [ -n "$slug" ] && [[ ! "$slug" =~ ^-+$ ]] && [ -f "$REGISTRY_PATH" ] || return 0
+  registry_lock_acquire || return 1
+  tmp="$REGISTRY_PATH.tmp.$_REGISTRY_LOCK_TOKEN"
+  awk -v slug="$slug" -F"$REGISTRY_FS" '
+    /^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) && $2 == slug { next }
+    { print }
+  ' "$REGISTRY_PATH" >"$tmp" && mv "$tmp" "$REGISTRY_PATH"
+  _registry_tmp_drop "$tmp"
   registry_lock_release
   return 0
 }
@@ -220,7 +269,7 @@ registry_remove() {
 #   배열_변수명을 주면 갱신 직전의 같은 slug 행 전부(sid 무관)를 그 배열에 담는다 — 호출부가 타 세션 점유를 판정한다.
 #   REGISTRY 는 awk 1회로 읽는다. 등록 hook(PreToolUse, timeout 5초) 경로라 fork 하나가 곧 지연이다.
 registry_add() {
-  local slug product sid cwd_val wfile started now scan line
+  local slug product sid cwd_val wfile started now scan line _ra_tmp
   if [ -n "${6:-}" ]; then local -n _ra_rows="$6"; else local -a _ra_rows; fi
   _ra_rows=()
   registry_sanitize_into slug "$1"
@@ -237,6 +286,7 @@ registry_add() {
 
   registry_init_if_missing
   registry_lock_acquire || return 1
+  _ra_tmp="$REGISTRY_PATH.tmp.$_REGISTRY_LOCK_TOKEN"
 
   # 한 번 읽어 둘로 나눈다 — 같은 slug+sid 행을 뺀 표는 stdout(→ tmp), 같은 slug 행과 보존할 started 는 fd 3(→ scan).
   # 같은 slug+sid 행이 여럿이면 첫 행의 started 를 쓴다.
@@ -247,7 +297,7 @@ registry_add() {
     }
     { print }
     END { print "STARTED " kept > "/dev/fd/3" }
-  ' "$REGISTRY_PATH" 3>&1 >"$REGISTRY_PATH.tmp" 2>/dev/null)"
+  ' "$REGISTRY_PATH" 3>&1 >"$_ra_tmp" 2>/dev/null)"
   while IFS= read -r line; do
     case "$line" in
       'STARTED '*) [ -n "${line#STARTED }" ] && started="${line#STARTED }" ;;
@@ -257,8 +307,9 @@ registry_add() {
 
   printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' \
     "$slug" "$product" "$sid" "$started" "$now" "active" "$cwd_val" "$wfile" \
-    >>"$REGISTRY_PATH.tmp"
-  mv "$REGISTRY_PATH.tmp" "$REGISTRY_PATH"
+    >>"$_ra_tmp"
+  mv "$_ra_tmp" "$REGISTRY_PATH"
+  _registry_tmp_drop "$_ra_tmp"
 
   registry_lock_release
   return 0
@@ -270,7 +321,7 @@ registry_add() {
 #   registry_claim <slug> <product> <sid> <cwd> <working_file>
 #   stdout: CLAIMED:<slug> (신규 점유) / ALREADY:<sid> (본인 재claim) / TAKEN:<other_sid> (타 sid 점유 — 같은 slug 또는 부모 task·자식 step 관계) / ERR:<사유>
 registry_claim() {
-  local slug product sid cwd_val wfile now started other existing_started
+  local slug product sid cwd_val wfile now started other existing_started tmp
   registry_sanitize_into slug "$1"
   registry_sanitize_into product "$2"
   registry_sanitize_into sid "$3"
@@ -316,13 +367,15 @@ registry_claim() {
   ' "$REGISTRY_PATH" 2>/dev/null)
   [ -n "$existing_started" ] && started="$existing_started"
 
+  tmp="$REGISTRY_PATH.tmp.$_REGISTRY_LOCK_TOKEN"
   awk -v slug="$slug" -v sid="$sid" -F"$REGISTRY_FS" '
     /^\|/ && $2!="slug" && !($2~/^-+$/ && $3~/^-+$/) && $2==slug && $4==sid { next }
     { print }
-  ' "$REGISTRY_PATH" >"$REGISTRY_PATH.tmp"
+  ' "$REGISTRY_PATH" >"$tmp"
   printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' \
-    "$slug" "$product" "$sid" "$started" "$now" "active" "$cwd_val" "$wfile" >>"$REGISTRY_PATH.tmp"
-  mv "$REGISTRY_PATH.tmp" "$REGISTRY_PATH"
+    "$slug" "$product" "$sid" "$started" "$now" "active" "$cwd_val" "$wfile" >>"$tmp"
+  mv "$tmp" "$REGISTRY_PATH"
+  _registry_tmp_drop "$tmp"
 
   registry_lock_release
   echo "CLAIMED:$slug"
@@ -330,7 +383,7 @@ registry_claim() {
 }
 
 registry_update() {
-  local slug sid status now
+  local slug sid status now tmp
   registry_sanitize_into slug "$1"
   registry_sanitize_into sid "$2"
   status="${3:-active}"
@@ -339,6 +392,7 @@ registry_update() {
 
   registry_init_if_missing
   registry_lock_acquire || return 1
+  tmp="$REGISTRY_PATH.tmp.$_REGISTRY_LOCK_TOKEN"
 
   # printf 명시 출력 — OFS+빈 $1/$NF 로 인한 라인 양끝 공백 회피
   awk -v slug="$slug" -v sid="$sid" -v status="$status" -v now="$now" -F"$REGISTRY_FS" '
@@ -347,7 +401,8 @@ registry_update() {
       next
     }
     { print }
-  ' "$REGISTRY_PATH" >"$REGISTRY_PATH.tmp" && mv "$REGISTRY_PATH.tmp" "$REGISTRY_PATH"
+  ' "$REGISTRY_PATH" >"$tmp" && mv "$tmp" "$REGISTRY_PATH"
+  _registry_tmp_drop "$tmp"
 
   registry_lock_release
   return 0

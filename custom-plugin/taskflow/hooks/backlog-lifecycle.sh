@@ -98,7 +98,7 @@ BACKLOG_SRC_DIR=$(normalize_path "$DOCS_ROOT/working/backlog")
 # dispatch-utils.sh::dispatch_lock_acquire/release(custom-plugin/taskflow/hooks/lib/dispatch-utils.sh)와
 # 동일 패턴 재사용(새 lock 메커니즘 작성 금지). DISPATCH_LOCK 과 별도 경로 — backlog index 갱신이
 # DISPATCH.md CRUD 를 불필요하게 막지 않도록 전용 lock 파일을 쓴다.
-# 동일 mkdir+TTL 패턴이 dispatch-utils.sh·registry-utils.sh 에도 있다 — 공용 lib 승격은 여러 세션이
+# 동일 mkdir+TTL 패턴이 dispatch-utils.sh 에도 있다(registry-utils.sh 는 소유자 PID 기록 방식으로 옮겼다) — 공용 lib 승격은 여러 세션이
 # 실사용 중인 REGISTRY·DISPATCH 동시성 코드를 건드리는 별건이라 범위 밖으로 남긴다.
 BACKLOG_INDEX_LOCK="${BACKLOG_INDEX_LOCK:-/tmp/claude-backlog-index.lock.d}"
 BACKLOG_INDEX_LOCK_RETRIES="${BACKLOG_INDEX_LOCK_RETRIES:-50}"

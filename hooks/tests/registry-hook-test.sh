@@ -10,8 +10,14 @@
 #   C. working/ 문서 1회 등록이 hooks.json timeout(5초) 안에 끝나는가 (3회 중 최소). 넘으면 Claude Code 가 hook 을 취소해 등록이
 #      에러 없이 빠진다 — 서브셸·외부 명령을 루프나 필드마다 다시 넣으면 여기서 드러난다.
 #   D. REGISTRY lock 회수·해제 — 죽은 소유자 즉시 회수 · 살아 있는 소유자 대기 · 소유자 기록 없음 30초(첫 관측부터) · TTL 안전망 ·
-#      남의 lock 미해제 · 동시 회수 경쟁(회수 1명·임계 구역 겹침 0) · 잠금 경로 외부 명령 수(늘면 hook timeout 안 재시도가 준다) ·
-#      소유자 파일이 둘 보이면 양보.
+#      남의 lock 미해제 · 동시 회수 경쟁(전원 획득·임계 구역 겹침 0) · 잠금 경로 외부 명령 수(늘면 hook timeout 안 재시도가 준다) ·
+#      회수는 rename 하지 않음 · 소유자 파일이 둘 보이면 양보 · 회수자가 비생존 파일을 지우자마자 죽어도 소유자 공백 없이 즉시 재회수 ·
+#      비생존 소유자 여럿을 한 번에 회수 · 죽은 소유자의 임시 파일 정리(ttl·malformed 는 보존) · 남의 임시 파일(구판 고정 이름 포함)과 무관한 게시 ·
+#      회수 중 산 소유자가 끼어들어 양보한 회수자는 회수 기록(stderr · log_event)을 남기지 않음 · 획득(mkdir) 경로도 쓰고-확인
+#      (막 만든 디렉토리에 늦은 회수자의 소유자 파일이 끼면 양보).
+#   E. working-lifecycle 완료 이동의 REGISTRY 행 정리 — lib(lock + 소유자별 임시 파일) 경유 · 결과는 구판 awk 와 같음(정제해도 그대로인 작업명) ·
+#      살아 있는 lock 소유자가 있으면 쓰지 않고 짧은 대기 예산 안에서 포기(행 1개 잔존 — env 재시도 상한보다 호출부 예산이 우선) ·
+#      lib 를 못 읽으면 lock 없이 쓰지 않고 건너뜀 · 그 대기가 hook timeout 에 잘려도 history·summary 는 이미 끝났음(행 정리 = 이동의 마지막 단계).
 
 set -u
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -219,12 +225,13 @@ rm -- "$LK/o.$mine"; o_other="o.$BASHPID.$EPOCHSECONDS.99"; : >"$LK/$o_other"
 registry_lock_release; check "D5 남이 이어받은 lock 미해제" "$o_other " "$(entries)"
 _REGISTRY_LOCK_TOKEN=""; registry_lock_release; check "D5 토큰 없이 해제 호출 → 그대로" "$o_other " "$(entries)"
 
-# D6 (f) 동시 회수 경쟁 — 같은 orphan 을 4개 프로세스가 한꺼번에 회수하려 해도 회수 성공은 1명, 임계 구역 겹침 0
+# D6 (f) 동시 회수 경쟁 — 같은 orphan 을 4개 프로세스가 한꺼번에 회수하려 해도 전원 획득 · 임계 구역 겹침 0 · 끝난 뒤 lock 없음.
+#   회수 기록 개수는 단언하지 않는다 — 기록은 확인을 통과한 쪽만 남겨 함께 양보하면 0, 늦은 관측이면 2 도 나올 수 있다.
 race() {  # race <라벨> <orphan 준비 명령>
   local label=$1 n=4 k go="$TMP/race-$1" log="$TMP/race-$1.log" waited=0
   local -a pids=() rd
   lk_clear; : >"$log"; eval "$2"
-  for k in $(seq 1 "$n"); do
+  for ((k = 1; k <= n; k++)); do
     REGISTRY_PATH="$REGISTRY_PATH" REGISTRY_LOCK="$LK" REGISTRY_LOCK_RETRIES=400 REGISTRY_LOCK_SLEEP=0.05 bash -c '
       source "$1/registry-utils.sh"; : >"$2.ready.$4"
       while [ ! -e "$2.go" ]; do sleep 0.05; done
@@ -242,7 +249,6 @@ race() {  # race <라벨> <orphan 준비 명령>
   : >"$go.go"; wait "${pids[@]}"
   check "D6[$label] 전원 lock 획득 ($n)" "$n" "$(grep -c '^enter' "$log")"
   check "D6[$label] 임계 구역 겹침" 0 "$(awk '/^enter/ { if (in_cs) bad++; in_cs = $2 } /^exit/ { if (in_cs != $2) bad++; in_cs = "" } END { print bad + 0 }' "$log")"
-  check "D6[$label] 회수 성공 1명" 1 "$(cat "$go".err.* 2>/dev/null | grep -c 'lock 회수')"
   check "D6[$label] 끝난 뒤 lock 없음" yes "$(gone)"
 }
 race dead 'new_dead; mkdir "$LK"; : >"$LK/o.$dead_pid.$EPOCHSECONDS.1"'
@@ -260,13 +266,214 @@ kill "$live2" 2>/dev/null; wait "$live2" 2>/dev/null
 new_dead; lk_clear; mkdir "$LK"; : >"$LK/o.$dead_pid.$EPOCHSECONDS.1"
 hash -r; REGISTRY_LOCK_RETRIES=1 registry_lock_acquire 2>/dev/null; registry_lock_release
 check "D7 죽은 소유자 회수 + 해제 (mkdir + rm + rm -d)" 3 "$(forks)"
+# 회수는 rename 하지 않는다 — Windows rename 은 핸들 기반이라 늦게 실행된 남의 rename 이 확인을 끝낸 산 소유자 파일 이름을 바꿀 수 있다
+check "D7 회수는 rename 하지 않는다 (mv 0)" 0 "$(hash 2>/dev/null | grep -c '/mv$')"
+# 죽은 소유자의 임시 파일은 소유자 파일과 같은 rm 으로 지운다 — 외부 명령이 늘지 않는다 (위와 같은 3)
+new_dead; t7="$dead_pid.$EPOCHSECONDS.1"; lk_clear; mkdir "$LK"; : >"$LK/o.$t7"; : >"$REGISTRY_PATH.tmp.$t7"
+hash -r; REGISTRY_LOCK_RETRIES=1 registry_lock_acquire 2>/dev/null; registry_lock_release
+check "D7 죽은 소유자 + 남은 임시 파일 (mkdir + rm 1회 + rm -d)" 3 "$(forks)"
+# 쓰기 1회 — 임시 파일이 소유자별로 바뀌어도 늘지 않는다 (게시 뒤 정리는 남았을 때만 fork)
+registry_init_if_missing; lk_clear
+hash -r; registry_update nosuch nosid 2>/dev/null
+check "D7 쓰기 1회 registry_update (mkdir + awk + mv + rm -d)" 4 "$(forks)"
 
 # D8 양보 — 소유자 파일을 쓴 뒤 남의 o.* 가 같이 보이면(늦게 도착한 회수자·동시 claim) 내 파일만 지우고 물러난다
+#   (헬퍼를 직접 부른다 — 호출부 고정은 D13 회수 두 경로 · D14 획득 경로)
 lk_clear; mkdir "$LK"; o_x="o.$BASHPID.$EPOCHSECONDS.77"; : >"$LK/$o_x"; : >"$LK/s.$EPOCHSECONDS.z"
 _registry_lock_claim "$LK" "$BASHPID.$EPOCHSECONDS.5"; check "D8 남의 소유자 있음 → 양보" 1 "$?"
 check "D8 양보 후 = 남의 소유자만 (내 파일·표식 정리, 디렉토리 유지)" "$o_x " "$(entries)"
 check "D8 양보는 토큰을 남기지 않는다" "" "$_REGISTRY_LOCK_TOKEN"
 lk_clear
+
+# D9 회수자가 비생존 파일을 지우자마자 죽음(hook timeout 강제 종료) — 내 소유자 파일을 그보다 먼저 쓰므로 디렉토리에 회수자 PID 의
+#   소유자 파일이 남아 다음 대기자가 곧바로 회수한다. 소유자 파일보다 먼저 rm 으로 표를 잡던 2차 판은 그 사이 소유자가 0개가 돼,
+#   다음 대기자가 "소유자 없음" 30초를 기다렸다.
+die_after_delete() {  # 회수가 비생존 파일을 지우는 rm 직후 종료하는 서브셸 회수자 (mv 회수로 돌아가도 같은 시점을 보도록 mv 도 감싼다)
+  ( rm() { command rm "$@"; exit 0; }; mv() { command mv "$@"; exit 0; }
+    printf '%s' "$BASHPID" >"$TMP/d9-pid"; REGISTRY_LOCK_RETRIES=1 registry_lock_acquire 2>/dev/null )
+  read -r d9_pid <"$TMP/d9-pid"
+}
+for d9 in dead ownerless; do
+  lk_clear; mkdir "$LK"
+  if [ "$d9" = dead ]; then new_dead; : >"$LK/o.$dead_pid.$EPOCHSECONDS.1"; else : >"$LK/s.$((EPOCHSECONDS - 31)).x"; fi
+  die_after_delete
+  check "D9[$d9] 회수자 사망 직후 = 회수자 PID 의 소유자 파일" yes "$([[ "$(entries)" =~ ^o\.$d9_pid\.[0-9]+\.[0-9]+\ $ ]] && echo yes || echo no)"
+  REGISTRY_LOCK_RETRIES=1 registry_lock_acquire 2>"$ERR"; check "D9[$d9] 다음 대기자 → 재시도 없이 회수" 0 "$?"
+  check "D9[$d9] 회수 대상 = 죽은 회수자" yes "$(logged "lock 회수 (dead: pid=$d9_pid ")"
+  registry_lock_release; check "D9[$d9] 해제 후 lock 없음" yes "$(gone)"
+done
+
+# D10 비생존 소유자 여럿 — 한 번에 모두 지우고 재시도 없이 획득한다 (죽은 소유자 2 + 형식 밖 이름 1)
+new_dead; d_a=$dead_pid; new_dead; d_b=$dead_pid
+lk_clear; mkdir "$LK"; : >"$LK/o.$d_a.$EPOCHSECONDS.1"; : >"$LK/o.$d_b.$EPOCHSECONDS.2"; : >"$LK/o.bogus"
+REGISTRY_LOCK_RETRIES=1 registry_lock_acquire 2>"$ERR"; check "D10 비생존 소유자 3명 → 재시도 없이 한 번에 회수" 0 "$?"
+check "D10 수렴 후 소유자 = 나 하나" yes "$(owner_ok)"
+check "D10 회수 기록 (dead 2 · malformed 1)" "2 1" "$(grep -c 'lock 회수 (dead:' "$ERR") $(grep -c 'lock 회수 (malformed:' "$ERR")"
+registry_lock_release; check "D10 해제 후 lock 없음" yes "$(gone)"
+
+# D11 죽은 소유자의 임시 파일은 회수 때 지운다 — 살아남은 자식 mv 가 나중에 옛 스냅샷을 게시하지 못하게.
+#   ttl(소유자 생존 — 아직 쓰는 중일 수 있다)·malformed(토큰 불명)는 건드리지 않는다.
+exists() { [ -e "$1" ] && echo yes || echo no; }
+new_dead; t11="$dead_pid.$EPOCHSECONDS.1"; lk_clear; mkdir "$LK"; : >"$LK/o.$t11"; : >"$REGISTRY_PATH.tmp.$t11"
+REGISTRY_LOCK_RETRIES=1 registry_lock_acquire 2>"$ERR"; check "D11[dead] 회수" 0 "$?"
+check "D11[dead] 죽은 소유자의 임시 파일 삭제" no "$(exists "$REGISTRY_PATH.tmp.$t11")"
+registry_lock_release
+sleep 120 >/dev/null 2>&1 & live3=$!
+t11="$live3.$((EPOCHSECONDS - 121)).1"; lk_clear; mkdir "$LK"; : >"$LK/o.$t11"; : >"$REGISTRY_PATH.tmp.$t11"
+REGISTRY_LOCK_RETRIES=1 registry_lock_acquire 2>"$ERR"; check "D11[ttl] 회수" 0 "$?"
+check "D11[ttl] 소유자 생존 → 임시 파일 그대로" yes "$(exists "$REGISTRY_PATH.tmp.$t11")"
+registry_lock_release; kill "$live3" 2>/dev/null; wait "$live3" 2>/dev/null; rm -- "$REGISTRY_PATH.tmp.$t11"
+lk_clear; mkdir "$LK"; : >"$LK/o.bogus"; : >"$REGISTRY_PATH.tmp.bogus"
+REGISTRY_LOCK_RETRIES=1 registry_lock_acquire 2>"$ERR"; check "D11[malformed] 회수" 0 "$?"
+check "D11[malformed] 토큰 불명 → 임시 파일 그대로" yes "$(exists "$REGISTRY_PATH.tmp.bogus")"
+registry_lock_release; rm -- "$REGISTRY_PATH.tmp.bogus"
+
+# D12 남의 임시 파일(구판 고정 이름 · 다른 토큰)이 있어도 쓰기 5종은 내 토큰 임시 파일로만 게시하고, 남의 파일은 건드리지 않는다.
+#   구판(고정 이름)이면 남이 쓰다 만 REGISTRY.md.tmp 에 덧쓰거나 그것을 게시한다.
+lk_clear; registry_init_if_missing
+registry_add keep-1 infra k1sid C:/w W1 2>/dev/null; registry_add keep-2 infra k2sid C:/w W2 2>/dev/null
+of_body='| orphan | x | y | 2000 | 2000 | active | c | w |'; printf '%s\n' "$of_body" >"$REGISTRY_PATH.tmp"
+ot_tmp="$REGISTRY_PATH.tmp.999.1.1"; printf '| orphan2 |\n' >"$ot_tmp"
+: >"$TMP/d12-mv"
+d12() { ( mv() { printf '%s|%s\n' "$_REGISTRY_LOCK_TOKEN" "$*" >>"$TMP/d12-mv"; command mv "$@"; }; "$@" ) >/dev/null 2>&1; }
+d12 registry_add d12-a infra asid C:/w WA
+d12 registry_update keep-1 k1sid paused
+d12 registry_claim d12-c infra csid C:/w WC
+d12 registry_remove d12-a asid
+d12 registry_remove_slug keep-2
+check "D12 게시 5회 · 전부 <REGISTRY>.tmp.<내 토큰> → REGISTRY" "5 0" \
+  "$(wc -l <"$TMP/d12-mv" | tr -d ' ') $(awk -F'|' -v r="$REGISTRY_PATH" '$1 == "" || $2 != r ".tmp." $1 " " r { b++ } END { print b + 0 }' "$TMP/d12-mv")"
+check "D12 표 = 헤더 + keep-1(paused) · d12-c" "1|keep-1:paused d12-c:active " \
+  "$(grep -c '^| slug | product |' "$REGISTRY_PATH")|$(awk -F"$REGISTRY_FS" '/^\|/ && $2 != "slug" && !($2 ~ /^-+$/ && $3 ~ /^-+$/) { printf "%s:%s ", $2, $7 }' "$REGISTRY_PATH")"
+check "D12 남의 임시 파일 그대로 (구판 고정 이름 · 다른 토큰)" "$of_body|| orphan2 |" "$(cat "$REGISTRY_PATH.tmp")|$(cat "$ot_tmp")"
+tl=("$REGISTRY_PATH".tmp.*); [ -e "${tl[0]-}" ] || tl=()
+check "D12 내 임시 파일 잔존 0" "$ot_tmp " "$(printf '%s ' "${tl[@]}")"
+# 게시(mv) 실패 — REGISTRY 는 그대로, 내 임시 파일은 남기지 않는다 (소유자별 이름이라 남기면 쌓인다)
+cp -- "$REGISTRY_PATH" "$TMP/d12-before"
+( mv() { return 1; }; registry_update keep-1 k1sid active ) 2>/dev/null
+check "D12 게시 실패 → REGISTRY 그대로" yes "$(cmp -s "$REGISTRY_PATH" "$TMP/d12-before" && echo yes || echo no)"
+tl=("$REGISTRY_PATH".tmp.*); [ -e "${tl[0]-}" ] || tl=()
+check "D12 게시 실패 → 내 임시 파일 정리 · lock 해제" "$ot_tmp |yes" "$(printf '%s ' "${tl[@]}")|$(gone)"
+rm -- "$REGISTRY_PATH.tmp" "$ot_tmp"
+
+# D13 양보한 회수자는 회수 기록을 남기지 않는다 — 회수가 비생존 파일·표식을 지운 직후 산 소유자 파일이 끼어들면(늦게 쓴 동시 회수자)
+#   확인에서 양보하고, 기록(stderr · log_event)은 확인을 통과했을 때만이라 0 이다. 끼워 넣기 = 서브셸에서 rm·mv 첫 호출 직후 한 번만
+#   (mv 회수로 돌아가도 같은 시점에 끼어들도록 mv 도 감싼다 · 양보 정리의 rm -d 도 같은 함수를 지나므로 1회 플래그).
+#   감싼 함수 안 이름은 _d13_* 만 쓴다 — bash 는 동적 스코프라 lib 지역 변수(L·f·pid·live·own 등)와 겹치면 그 값으로 풀린다.
+for _d13_why in dead ownerless; do
+  lk_clear; mkdir "$LK"
+  if [ "$_d13_why" = dead ]; then new_dead; : >"$LK/o.$dead_pid.$EPOCHSECONDS.1"; else : >"$LK/s.$((EPOCHSECONDS - 31)).x"; fi
+  _d13_owner="$LK/o.$$.$EPOCHSECONDS.13"   # 끼어드는 산 소유자 — 이 셸 PID 라 kill -0 이 성공한다
+  : >>"$TMP/d-events.log"; _d13_ev=$(grep -c '|reclaim|' "$TMP/d-events.log")
+  ( _d13_inject() { [ -n "${_d13_hit-}" ] && return 0; _d13_hit=1; : >"$_d13_owner"; }
+    rm() { command rm "$@"; set -- "$?"; _d13_inject; return "$1"; }
+    mv() { command mv "$@"; set -- "$?"; _d13_inject; return "$1"; }
+    REGISTRY_LOCK_RETRIES=1 registry_lock_acquire 2>"$ERR" ); check "D13[$_d13_why] 회수 중 산 소유자 끼어듦 → 양보 (획득 실패)" 1 "$?"
+  check "D13[$_d13_why] 양보한 회수자 → stderr 회수 기록 0" 0 "$(grep -c 'lock 회수' "$ERR")"
+  check "D13[$_d13_why] 양보한 회수자 → log_event reclaim 증가 0" 0 "$(($(grep -c '|reclaim|' "$TMP/d-events.log") - _d13_ev))"
+  check "D13[$_d13_why] 남은 것 = 끼어든 산 소유자 파일 하나 (비생존 파일 · 내 파일 없음)" "${_d13_owner##*/} " "$(entries)"
+  lk_clear
+done
+
+# D14 획득(mkdir) 경로도 쓰고-확인 — 회수자가 kill -0 판정 직후 밀린 사이 lock 이 회수·해제되고 내가 mkdir 에 성공하면, 늦게 재개한
+#   회수자가 막 만든 디렉토리에 자기 소유자 파일을 쓰고 확인을 통과한다(rename 없는 회수라 늦은 쪽이 실패하지 않는다). 이때 상호배제는
+#   획득 쪽 확인이 지킨다 — 확인 없이 쓰고 들어가면 둘이 함께 임계 구역에 든다. 끼워 넣기 = 서브셸에서 mkdir 성공 직후 한 번만
+#   (감싼 함수 안 이름은 _d14_* 만 — D13 과 같은 이유). 토큰은 서브셸에서 파일로 내보내 본다(못 내보내면 '미기록' 이 남아 실패한다).
+lk_clear
+_d14_owner="$LK/o.$$.$EPOCHSECONDS.14"   # 늦게 쓴 회수자 — 이 셸 PID 라 kill -0 이 성공한다
+printf '미기록' >"$TMP/d14-tok"
+( mkdir() { command mkdir "$@"; set -- "$?"; [ "$1" -eq 0 ] && [ -z "${_d14_hit-}" ] && { _d14_hit=1; : >"$_d14_owner"; }; return "$1"; }
+  _REGISTRY_LOCK_TOKEN=""; REGISTRY_LOCK_RETRIES=1 registry_lock_acquire 2>"$ERR"; _d14_rc=$?
+  printf '%s' "$_REGISTRY_LOCK_TOKEN" >"$TMP/d14-tok"; exit "$_d14_rc" ); check "D14 막 만든 디렉토리에 산 소유자 파일 끼어듦 → 양보 (획득 실패)" 1 "$?"
+check "D14 양보 후 = 끼어든 소유자 파일 하나 (내 파일 지움 · 디렉토리 유지)" "${_d14_owner##*/} " "$(entries)"
+check "D14 양보는 토큰을 남기지 않는다" "" "$(<"$TMP/d14-tok")"
+lk_clear
+
+# ═══ E. working-lifecycle 완료 이동의 REGISTRY 행 정리 ══════════════
+# 행 정리는 lib registry_remove_slug(lock + 소유자별 임시 파일)로 한다 — 결과는 구판(lock 없이 고정 임시 파일로 직접 쓰던 awk)과 같아야 하고
+#   (정제해도 그대로인 작업명에서. `#`·공백·괄호처럼 정제로 바뀌는 작업명은 등록과 같은 정제 키로 지운다 — 구판은 원문으로 비교해 0행),
+# 살아 있는 lock 소유자가 있으면 쓰지 않고 짧은 대기 예산 안에서 포기한다(행 1개 잔존). 격리 HOME 의 working/ 문서를 완료 마커와 함께 저장한 PostToolUse 로 부른다.
+LIFECYCLE="$(cd "$TESTS_DIR/../../custom-plugin/taskflow/hooks" && pwd)/working-lifecycle.sh"
+ER="$TMP/e-REGISTRY.md"; EL="$TMP/e-lock.d"; mkdir -p "$TMP/e-sessions"
+run_lifecycle() {  # run_lifecycle <스크립트> <문서> [추가 env...] [timeout <초>] — env 는 대입 뒤 첫 단어부터 명령으로 실행한다
+  local script=$1 doc=$2; shift 2
+  printf '{"session_id":"%s","cwd":"C:/Works/infra","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$A_SID" "$doc" |
+    env HOME="$FH" REGISTRY_PATH="$ER" REGISTRY_LOCK="$EL" SESSIONS_DIR="$TMP/e-sessions" "$@" bash "$script" >/dev/null 2>>"$TMP/e-err.txt"
+}
+done_doc() { printf 'Status: Done\n\n## Self-Critique\n- ok\n' >"$W/2026-11-18-infra-$1.md"; }
+moved() { [ -f "$FH/.claude/docs/infra/tasks/20261118/$1/2026-11-18-$1-unified.md" ] && echo yes || echo no; }
+e_rows() {  # e_rows <slug> — 같은 slug 두 세션 · 접두 slug · step slug · 다른 slug · 대시 slug 행
+  local r
+  { printf '| slug | product | session_id | started | last_update | status | cwd | working_file |\n'
+    printf '|------|---------|-----------|---------|-------------|--------|-----|-------------|\n'
+    for r in "$1 aaaaaaaa" "$1 bbbbbbbb" "$1-2 aaaaaaaa" "$1-step-01 aaaaaaaa" "other aaaaaaaa" "- cccccccc"; do
+      printf '| %s | infra | %s | 2026-11-18 00:00 | 2026-11-18 00:00 | active | C:/Works/infra | x.md |\n' "${r% *}" "${r#* }"
+    done; } >"$ER"
+}
+oracle() {  # oracle <slug> <입력> — 구판 working-lifecycle 의 행 정리 awk 그대로 (비교 기준)
+  awk -v slug="$1" -F"$REGISTRY_FS" '
+    /^\|/ && $2 != "slug" && $2 !~ /^-+$/ && $2 == slug { next }
+    { print }
+  ' "$2"
+}
+ehist() { grep -c "2026-11-18-$1-unified" "$FH/.claude/docs/infra/tasks/history.md" 2>/dev/null; }
+esum() { grep -c "$1/2026-11-18-$1-unified" "$FH/.claude/docs/infra/tasks/20261118/summary.md" 2>/dev/null; }
+
+# E1 결과 동치 — 같은 slug 행만(세션 무관) 지우고 접두·step·다른·대시 slug 행은 남긴다
+e_rows qdone; oracle qdone "$ER" >"$TMP/e1-oracle"
+check "E1 비교 기준 = qdone 2행 제거" 2 "$(( $(wc -l <"$ER") - $(wc -l <"$TMP/e1-oracle") ))"
+done_doc qdone; e1_t0=$EPOCHREALTIME; run_lifecycle "$LIFECYCLE" "$W/2026-11-18-infra-qdone.md"
+e1_sec=$(( (10#${EPOCHREALTIME/[.,]/} - 10#${e1_t0/[.,]/}) / 1000000 + 1 ))   # 경합 없는 1회 소요(올림) — E4 가 자르는 시점의 기준
+check "E1 문서 이동" yes "$(moved qdone)"
+check "E1 REGISTRY 행 정리 = 구판 결과와 동일" yes "$(cmp -s "$ER" "$TMP/e1-oracle" && echo yes || echo no)"
+tl=("$ER".tmp*); [ -e "${tl[0]-}" ] || tl=()
+check "E1 lock 해제 · 임시 파일 잔존 0" "no 0" "$(exists "$EL") ${#tl[@]}"
+check "E1 history 기록" 1 "$(ehist qdone)"
+
+# E2 살아 있는 lock 소유자가 있으면 쓰지 않는다 — 짧은 대기 예산 안에서 포기하고 "행 정리 못 함"을 남긴 채 나머지를 끝낸다 (타이밍 무관).
+#   env 재시도 상한을 크게 줘도 호출부 예산이 우선한다 — 일괄 이동(/taskflow:done)이 파일마다 hook timeout 을 다 쓰지 않게.
+#   lock 없이 쓰는 구현이면 REGISTRY 가 바뀌고, 호출부 예산이 없으면 넉넉한 상한 timeout 에 잘려(124) 결정적으로 실패한다.
+#   상한 = E1 1회 소요의 4배 + 60초 (대기가 TTL 회수로 끝나지 않게 TTL 을 늘린다).
+sleep 600 >/dev/null 2>&1 & e_live=$!
+e_rows qwait; oracle qwait "$ER" >"$TMP/e2-oracle"; cp -- "$ER" "$TMP/e2-before"
+mkdir "$EL"; e_tok="$e_live.$EPOCHSECONDS.1"; : >"$EL/o.$e_tok"
+done_doc qwait
+run_lifecycle "$LIFECYCLE" "$W/2026-11-18-infra-qwait.md" REGISTRY_LOCK_RETRIES=100000 REGISTRY_LOCK_TTL_MIN=60 timeout $((e1_sec * 4 + 60)); e2_rc=$?
+check "E2 소유자 생존 중 → 대기 예산 안에서 포기 · 이동 · history · summary (종료 코드 0)" "0 yes 1 1" "$e2_rc $(moved qwait) $(ehist qwait) $(esum qwait)"
+check "E2 소유자 생존 중 → REGISTRY 그대로 (lock 없이 쓰지 않음)" yes "$(cmp -s "$ER" "$TMP/e2-before" && echo yes || echo no)"
+check "E2 '행 정리 못 함' 기록" 1 "$(grep -c "행 정리 못 함 (lock 대기 초과) — 'qwait' 행 잔존" "$TMP/e-err.txt")"
+_registry_lock_drop "$EL" "$e_tok"   # 소유자 해제 (운영 해제와 같은 경로)
+kill "$e_live" 2>/dev/null; wait "$e_live" 2>/dev/null
+tl=("$ER".tmp*); [ -e "${tl[0]-}" ] || tl=()
+check "E2 해제 뒤 lock · 임시 파일 잔존 0 (포기한 lifecycle 이 남긴 것 없음)" "no 0" "$(exists "$EL") ${#tl[@]}"
+REGISTRY_PATH="$ER" REGISTRY_LOCK="$EL" registry_remove_slug qwait 2>/dev/null   # lifecycle 과 같은 정리 호출
+check "E2 해제 뒤 같은 정리 호출 → 행 정리 = 구판 결과와 동일" yes "$(cmp -s "$ER" "$TMP/e2-oracle" && echo yes || echo no)"
+
+# E3 lib(registry-utils.sh)를 못 읽으면 행 정리만 건너뛰고 이동은 끝낸다 — lock 없는 쓰기로 되돌아가지 않는다.
+#   스크립트 위치 기준으로 lib 를 찾으므로, registry-utils.sh 만 뺀 사본 트리에서 돌린다.
+EP="$TMP/e3"; mkdir -p "$EP/custom-plugin/taskflow/hooks/lib" "$EP/hooks/lib"
+cp -- "$LIFECYCLE" "$EP/custom-plugin/taskflow/hooks/"
+cp -- "$(dirname "$LIFECYCLE")/lib/template-patterns.sh" "$EP/custom-plugin/taskflow/hooks/lib/"
+for f in hook-input.sh path-utils.sh log-helper.sh; do cp -- "$LIB_DIR/$f" "$EP/hooks/lib/"; done
+e_rows qnolib; cp -- "$ER" "$TMP/e3-before"
+done_doc qnolib; run_lifecycle "$EP/custom-plugin/taskflow/hooks/working-lifecycle.sh" "$W/2026-11-18-infra-qnolib.md"; e3_rc=$?
+check "E3 lib 없음 → 이동은 완료 · 종료 코드 0" "yes 0" "$(moved qnolib) $e3_rc"
+check "E3 lib 없음 → REGISTRY 그대로" yes "$(cmp -s "$ER" "$TMP/e3-before" && echo yes || echo no)"
+
+# E4 lock 대기가 hook timeout 에 잘려도 history·summary 는 이미 끝났다 — 행 정리는 이동의 마지막 단계다.
+#   살아 있는 소유자가 lock 을 쥔 채로 lifecycle 을 timeout 으로 자른다 (운영 = hooks.json timeout 10초에 종료). 잃는 것은 REGISTRY 행뿐이어야 한다.
+#   자르는 시점 = E1 1회 소요의 2배 + 5초 — 이 PC 는 부하 시 1회 8~18초(실측)라 고정 2~3초면 이동 전에 잘려 순서와 무관하게 실패한다.
+#   재시도 상한은 호출부 예산이 정하므로(env 무시) 대기 1회(REGISTRY_LOCK_SLEEP)를 길게 해 그 대기 중에 잘리게 한다 (예산 2회 이상 전제).
+#   대기가 TTL(2분) 회수로 끝나지 않게 TTL 을 늘린다.
+sleep 600 >/dev/null 2>&1 & e_live=$!
+e_rows qcut; cp -- "$ER" "$TMP/e4-before"
+mkdir "$EL"; e_tok="$e_live.$EPOCHSECONDS.1"; : >"$EL/o.$e_tok"
+done_doc qcut
+run_lifecycle "$LIFECYCLE" "$W/2026-11-18-infra-qcut.md" REGISTRY_LOCK_SLEEP=600 REGISTRY_LOCK_TTL_MIN=60 timeout $((e1_sec * 2 + 5)); e4_rc=$?
+check "E4 lock 대기 중 잘림(124) · 이동 · history · summary 완료" "124 yes 1 1" "$e4_rc $(moved qcut) $(ehist qcut) $(esum qcut)"
+check "E4 잘린 뒤 REGISTRY 행 잔존 (그대로)" yes "$(cmp -s "$ER" "$TMP/e4-before" && echo yes || echo no)"
+_registry_lock_drop "$EL" "$e_tok"
+kill "$e_live" 2>/dev/null; wait "$e_live" 2>/dev/null
 
 # ═══════════════════════════════════════════════════════════════════
 printf '\n────────────────────────────────────────\n'

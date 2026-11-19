@@ -54,8 +54,9 @@ _watch_repos_file() { echo "$WATCH_STATE_DIR/repos.txt"; }
 # 못 잡으면 **그 문서만 건너뛴다** — 대기하지 않는다. 다음 주기가 5분 뒤에 오므로 줄 설
 #   이유가 없고, 한 문서 때문에 나머지를 세울 이유는 더더욱 없다.
 #
-# 구현은 `registry_lock_acquire` 와 같은 형태 — 디렉토리 생성의 원자성 + mtime TTL 기반
-#   stale 회수. Git Bash 는 kill -0 PID liveness 가 불확실해 TTL 로 회수한다.
+# 구현은 `dispatch_lock_acquire`(custom-plugin/taskflow/hooks/lib/dispatch-utils.sh) 와 같은 형태 — 디렉토리 생성의 원자성 +
+#   mtime TTL 기반 stale 회수. (`registry_lock_acquire` 는 lock 안 소유자 PID 기록 + kill -0 판정으로 옮겼다 —
+#   MSYS PID 의 kill -0 은 실측상 정확했다. 이 lock 을 같은 방식으로 옮기는 것은 별건이다.)
 WATCH_LOCK_TTL_MIN="${WATCH_LOCK_TTL_MIN:-30}"
 
 _watch_lock_dir()  { echo "$WATCH_STATE_DIR/locks"; }

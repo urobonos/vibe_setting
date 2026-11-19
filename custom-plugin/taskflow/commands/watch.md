@@ -86,7 +86,7 @@ watch_commit "${1:-all}"      # 스냅샷 확정
 
 - **`registry_claim` 을 쓰지 않는다.** 그건 tick 의 점유를 뺏어 정작 일할 주체를 막는다. lock 은 watch 전용 공간(`state/watch/locks/`)이다.
 - **못 잡으면 그 문서만 건너뛴다** — 한 문서 때문에 나머지를 세우지 않는다.
-- lock 키 = **문서 경로**(sanitize). `mkdir` 원자성 + mtime TTL stale 회수(`WATCH_LOCK_TTL_MIN`, 기본 30분, `registry_lock_acquire` 와 같은 형태) — acquire 후 프로세스가 죽으면 영구히 잠기므로 회수가 필요하다.
+- lock 키 = **문서 경로**(sanitize). `mkdir` 원자성 + mtime TTL stale 회수(`WATCH_LOCK_TTL_MIN`, 기본 30분, `dispatch_lock_acquire` 와 같은 형태) — acquire 후 프로세스가 죽으면 영구히 잠기므로 회수가 필요하다.
 - **쓰기 직전에 잡고 끝나면 바로 푼다.** iteration 전체를 감싸면 통째 lock 과 다를 게 없어진다.
 
 > **처리 중 문서는 스냅샷에서 이전 값으로 유지된다** — 인스턴스 A 가 검증 중인 문서를 B 가 `watch_commit` 으로 확정하면 A 의 변경분이 영영 diff 에서 빠진다(§"D2 순서" 와 같은 종류). `watch_scan_now` 가 lock 걸린 문서를 **신선한 문서와 같게** 다뤄 막는다 — 신선도 필터의 값-유지 경로 재사용, 새 장치 0. `watch_commit` 의 tmp 파일명에 PID 가 붙는 것도 같은 이유다(고정 이름이면 서로의 쓰기를 덮어쓴다).
