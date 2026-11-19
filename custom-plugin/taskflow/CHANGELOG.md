@@ -51,6 +51,7 @@
 
 ## commands/code-loop.md
 
+- 2026-11-19: **변이 스크래치에 명령이 가리키는 gitignore 파일을 옮긴다** (HUB 전달 · BE-WORKER 제보, ISS-1365 mut 전량 `judged=0`). 스크래치는 ignore 되지 않은 untracked 만 옮겨 backend `.gitignore:105` 의 `tests/_worktree_bootstrap.php` 가 빠졌고 대조군이 `Cannot open bootstrap script` 로 죽었다. MUTATION 명령 토큰(`--opt=경로` 값 포함) 중 상대경로·root 에 존재·ignore 대상인 파일만 복사 — ignore 전체(vendor·build) 는 옮기지 않는다. 복사는 vendor-pool ensure **뒤**(앞이면 명령의 `vendor/bin/phpunit` 이 먼저 복사돼 ensure 가 convert 로 빠짐 — 리뷰 High), 스크래치에서도 ignore 될 때만 남긴다(자기 자신을 ignore 하는 하위 .gitignore — 리뷰 Medium). 실측: 실 backend worktree 에서 수정 전 `Cannot open` → 수정 후 OK(18 tests). 테스트 `tests/code-loop-mut-ignored.sh` 16건(리뷰 전 순서 대조군은 3건 실패).
 - 2026-11-19: **변이 스크래치·회귀 잠금 소유 PID 를 `$BASHPID` 로** (HUB 제안 · THINK 분석, ISS-1306 mut-04 `judged=0 invalid=54`). 루프는 `tee_run` 의 서브셸이라 `$$`(호출 셸)가 먼저 죽으면 다른 run 의 고아 청소가 살아 있는 스크래치를 지우고, 회귀 잠금도 뺏긴다. 실측: 호출 셸 종료 시 `$$` 소유 = 지워짐, `$BASHPID` = 생존. 제안된 basename 유일화는 하지 않음 — 같은 이름 동시 add/remove 165회 실패 0(재현 안 됨). 테스트 `tests/code-loop-mut-owner.sh` 8건(`$$` 대조군 포함, 고정 sleep 대신 완료 신호 대기 — 리뷰가 부하 중 대조군 불안정 지적).
 
 - 2026-11-18: **이슈 문서 — 러너는 읽기만** (HUB 요청, 사용자 「밤새 진행 가능한 건 전부 진행」 범위). `code-loop-issue.sh start` 의 pending → progress `git mv`·frontmatter 수정·착수 동기화를 뺐다. 러너가 메인 트리에 남긴 staged rename 이 THINK 의 같은 경로 커밋 뒤 develop ff 를 막았다(ISS-1344 run 20261118-151352 · ISS-1345 run 20261118-162907). 이제 pending/progress 어디에 있든 경로만 기록하고, 종료 로그·시트 동기화는 그대로. 상태 전이는 THINK 계열 커밋 소관 — 2026-10-12 분담을 대체. 테스트: `tests/code-loop-issue-test.sh` 가 index 포함 메인 트리 무변경을 검사.

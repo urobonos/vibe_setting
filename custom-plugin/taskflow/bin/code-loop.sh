@@ -950,8 +950,35 @@ mutation_lines() {
 # 다르면 1 — add -N 을 안 한 새 파일이 diff 에서 빠지는 함정을 여기서 잡는다.
 # $3 = 진단 로그. 실패하면 어느 단계인지 stdout 에 한 줄로 내고, 그 단계의 stderr(대조 실패면 양쪽
 # 경로 목록 차이)를 $3 에 남긴다 — 네 단계를 return 1 하나로 뭉치면 간헐 실패의 원인을 가릴 수 없다.
+# 변이 명령이 경로로 가리키는 gitignore 파일을 스크래치로 옮긴다 (2026-11-19 ISS-1365).
+# 위 복사는 ignore 되지 않은 untracked 만 옮기므로 `--bootstrap tests/_worktree_bootstrap.php` 같은 로컬 전용
+# 보조 파일이 빠져 대조군이 죽고 판정이 전량 무효가 됐다. ignore 전체를 옮기지 않는 이유 — vendor·build 같은
+# 거대 디렉토리가 딸려 온다. 명령 토큰(그리고 `--opt=경로` 의 값) 중 상대경로이고 root 에 파일로 있고 ignore
+# 대상인 것만 옮긴다. 추적·untracked 파일은 이미 스크래치에 있어 건드리지 않는다.
+mutation_scratch_copy_ignored() {
+  # cmd·file·from·to 는 mutation_split 이 쓰는 이름 — 지역으로 막아 호출자 값을 덮지 않는다
+  local root="$1" scratch="$2" err="$3" lines="$4" line tok cmd file from to toks
+  [ -n "$lines" ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    mutation_split "$line"
+    read -ra toks <<< "$cmd"   # glob 전개 없이 단어로 — `for tok in $cmd` 는 `*` 를 파일 목록으로 푼다
+    for tok in "${toks[@]}"; do
+      tok="${tok#--*=}"; tok="${tok%\"}"; tok="${tok#\"}"; tok="${tok%\'}"; tok="${tok#\'}"
+      case "$tok" in ''|-*|/*|*..*|*[!A-Za-z0-9_./-]*) continue ;; esac
+      [ -f "$root/$tok" ] && [ ! -e "$scratch/$tok" ] || continue
+      git -C "$root" check-ignore -q -- "$tok" 2>/dev/null || continue
+      mkdir -p "$scratch/$(dirname "$tok")"
+      cp -p "$root/$tok" "$scratch/$tok" 2>>"$err"
+      # 무시 규칙이 스크래치에 없는 경우(자기 자신까지 ignore 하는 하위 .gitignore 등) 복사본이 `??` 로 보여
+      # 아래 변경 집합 비교가 step 전체를 실패시킨다 — 스크래치에서도 ignore 될 때만 남긴다
+      git -C "$scratch" check-ignore -q -- "$tok" 2>/dev/null || rm -f "$scratch/$tok"
+    done
+  done <<< "$lines"
+}
+
 mutation_scratch_prepare() {
-  local root="$1" scratch="$2" err="$3" patch stale owner a b
+  local root="$1" scratch="$2" err="$3" lines="${4:-}" patch stale owner a b
   # 이전 검증이 도중에 죽어(kill·low-memory reap — SIGKILL 은 trap 이 못 잡는다) 남긴 스크래치를
   # 먼저 쓸어낸다. prune 은 디렉토리가 사라진 등록만 지우므로 살아 있는 고아는 직접 제거한다.
   # 단 소유 러너가 살아 있는 것은 건너뛴다 — 같은 레포에서 run 이 겹치면 남의 진행 중 스크래치를
@@ -980,6 +1007,9 @@ mutation_scratch_prepare() {
       echo "vendor-pool ensure 실패"; return 1
     fi
   fi
+  # vendor 준비 뒤 — 앞이면 명령의 `vendor/bin/phpunit`(ignore 대상)이 먼저 복사돼 ensure 가 vendor 가 있다고 보고
+  # pool clone·composer install 대신 convert 로 빠진다(pool 없으면 실패). 뒤면 이미 있는 vendor 파일은 건너뛴다
+  mutation_scratch_copy_ignored "$root" "$scratch" "$err" "$lines"
   # --untracked-files=all — 기본값은 새 디렉토리 속 untracked 를 디렉토리 한 줄로 접는다. dev 쪽은 add -N
   # 이라 파일 단위, 스크래치 쪽은 untracked 라 디렉토리 한 줄이 되어 새 디렉토리를 만드는 step 은
   # 기본값으로는 항상 불일치가 난다.
@@ -1026,7 +1056,7 @@ verify_mutations() {
   { echo "# 셸 변이 검증 (dev-$nn)"; echo; } > "$report"
   local why errlog
   errlog=$(mktemp)
-  if ! why=$(mutation_scratch_prepare "$root" "$scratch" "$errlog"); then
+  if ! why=$(mutation_scratch_prepare "$root" "$scratch" "$errlog" "$lines"); then
     echo "--- [mut-$nn] 스크래치 준비 실패(${why:-원인 미상}) — 판정 무효" | tee -a "$report"
     { echo; echo '진단 (stderr · 경로 목록 차이):'; echo '```'; cat "$errlog"; echo '```'; } >> "$report"
     rm -f "$errlog"
