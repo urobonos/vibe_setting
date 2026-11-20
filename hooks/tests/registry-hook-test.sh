@@ -395,10 +395,12 @@ lk_clear
 # 살아 있는 lock 소유자가 있으면 쓰지 않고 짧은 대기 예산 안에서 포기한다(행 1개 잔존). 격리 HOME 의 working/ 문서를 완료 마커와 함께 저장한 PostToolUse 로 부른다.
 LIFECYCLE="$(cd "$TESTS_DIR/../../custom-plugin/taskflow/hooks" && pwd)/working-lifecycle.sh"
 ER="$TMP/e-REGISTRY.md"; EL="$TMP/e-lock.d"; mkdir -p "$TMP/e-sessions"
+e_env=("HOME=$FH" "REGISTRY_PATH=$ER" "REGISTRY_LOCK=$EL" "SESSIONS_DIR=$TMP/e-sessions")   # E 구간 lifecycle 격리 env 한 벌 — run_lifecycle·E4 가 함께 쓴다
+e_json() { printf '{"session_id":"%s","cwd":"C:/Works/infra","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$A_SID" "$1"; }   # e_json <문서> — 그 문서를 저장한 PostToolUse 입력
 run_lifecycle() {  # run_lifecycle <스크립트> <문서> [추가 env...] [timeout <초>] — env 는 대입 뒤 첫 단어부터 명령으로 실행한다
   local script=$1 doc=$2; shift 2
-  printf '{"session_id":"%s","cwd":"C:/Works/infra","hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"%s"}}' "$A_SID" "$doc" |
-    env HOME="$FH" REGISTRY_PATH="$ER" REGISTRY_LOCK="$EL" SESSIONS_DIR="$TMP/e-sessions" "$@" bash "$script" >/dev/null 2>>"$TMP/e-err.txt"
+  e_json "$doc" |
+    env "${e_env[@]}" "$@" bash "$script" >/dev/null 2>>"$TMP/e-err.txt"
 }
 done_doc() { printf 'Status: Done\n\n## Self-Critique\n- ok\n' >"$W/2026-11-18-infra-$1.md"; }
 moved() { [ -f "$FH/.claude/docs/infra/tasks/20261118/$1/2026-11-18-$1-unified.md" ] && echo yes || echo no; }
@@ -423,7 +425,7 @@ esum() { grep -c "$1/2026-11-18-$1-unified" "$FH/.claude/docs/infra/tasks/202611
 e_rows qdone; oracle qdone "$ER" >"$TMP/e1-oracle"
 check "E1 비교 기준 = qdone 2행 제거" 2 "$(( $(wc -l <"$ER") - $(wc -l <"$TMP/e1-oracle") ))"
 done_doc qdone; e1_t0=$EPOCHREALTIME; run_lifecycle "$LIFECYCLE" "$W/2026-11-18-infra-qdone.md"
-e1_sec=$(( (10#${EPOCHREALTIME/[.,]/} - 10#${e1_t0/[.,]/}) / 1000000 + 1 ))   # 경합 없는 1회 소요(올림) — E4 가 자르는 시점의 기준
+e1_sec=$(( (10#${EPOCHREALTIME/[.,]/} - 10#${e1_t0/[.,]/}) / 1000000 + 1 ))   # 경합 없는 1회 소요(올림) — E2 상한의 기준
 check "E1 문서 이동" yes "$(moved qdone)"
 check "E1 REGISTRY 행 정리 = 구판 결과와 동일" yes "$(cmp -s "$ER" "$TMP/e1-oracle" && echo yes || echo no)"
 tl=("$ER".tmp*); [ -e "${tl[0]-}" ] || tl=()
@@ -461,17 +463,31 @@ check "E3 lib 없음 → 이동은 완료 · 종료 코드 0" "yes 0" "$(moved q
 check "E3 lib 없음 → REGISTRY 그대로" yes "$(cmp -s "$ER" "$TMP/e3-before" && echo yes || echo no)"
 
 # E4 lock 대기가 hook timeout 에 잘려도 history·summary 는 이미 끝났다 — 행 정리는 이동의 마지막 단계다.
-#   살아 있는 소유자가 lock 을 쥔 채로 lifecycle 을 timeout 으로 자른다 (운영 = hooks.json timeout 10초에 종료). 잃는 것은 REGISTRY 행뿐이어야 한다.
-#   자르는 시점 = E1 1회 소요의 2배 + 5초 — 이 PC 는 부하 시 1회 8~18초(실측)라 고정 2~3초면 이동 전에 잘려 순서와 무관하게 실패한다.
-#   재시도 상한은 호출부 예산이 정하므로(env 무시) 대기 1회(REGISTRY_LOCK_SLEEP)를 길게 해 그 대기 중에 잘리게 한다 (예산 2회 이상 전제).
+#   살아 있는 소유자가 lock 을 쥔 채로 lifecycle 을 띄워 행 정리 대기에 세워 두고(재시도 상한은 호출부 예산이 정하므로 대기 1회 =
+#   REGISTRY_LOCK_SLEEP 를 길게), 이동·history·summary 가 끝난 것을 폴링으로 본 뒤 명시적으로 자른다 (운영 = hooks.json timeout 10초에 종료).
+#   잃는 것은 REGISTRY 행뿐이어야 한다. 행 정리를 history·summary 앞으로 옮기면 상태가 기한까지 "yes 0 0" 에 머물러 실패한다.
+#   시간으로 자르지 않는다 — 고정 시간에 자르면 부하가 오를 때 history 전에 잘려 순서와 무관하게 실패한다.
+#   TERM 은 진행을 본 뒤에만 보낸다 — 이 PC(MSYS)에서 띄운 직후(exec 전) 보낸 TERM 은 유실돼 wait 가 끝나지 않았다(실측). 진행 뒤 TERM 은
+#   timeout 이 프로세스 그룹(손자 sleep 포함)에 전파해 143. 바깥 timeout 300 은 신호가 유실돼도 무한 대기 대신 124 로 끝나게 하는 상한이다.
 #   대기가 TTL(2분) 회수로 끝나지 않게 TTL 을 늘린다.
 sleep 600 >/dev/null 2>&1 & e_live=$!
 e_rows qcut; cp -- "$ER" "$TMP/e4-before"
 mkdir "$EL"; e_tok="$e_live.$EPOCHSECONDS.1"; : >"$EL/o.$e_tok"
-done_doc qcut
-run_lifecycle "$LIFECYCLE" "$W/2026-11-18-infra-qcut.md" REGISTRY_LOCK_SLEEP=600 REGISTRY_LOCK_TTL_MIN=60 timeout $((e1_sec * 2 + 5)); e4_rc=$?
-check "E4 lock 대기 중 잘림(124) · 이동 · history · summary 완료" "124 yes 1 1" "$e4_rc $(moved qcut) $(ehist qcut) $(esum qcut)"
-check "E4 잘린 뒤 REGISTRY 행 잔존 (그대로)" yes "$(cmp -s "$ER" "$TMP/e4-before" && echo yes || echo no)"
+done_doc qcut; e_json "$W/2026-11-18-infra-qcut.md" >"$TMP/e4.json"
+# 파이프가 아닌 단순 명령으로 띄워야 $! 가 timeout 이다
+env "${e_env[@]}" REGISTRY_LOCK_SLEEP=600 REGISTRY_LOCK_TTL_MIN=60 \
+  timeout 300 bash "$LIFECYCLE" <"$TMP/e4.json" >/dev/null 2>>"$TMP/e-err.txt" & e_run=$!
+e4_dl=$((EPOCHSECONDS + 240))   # 기한 = 실패 판정 상한일 뿐 — 정상이면 상태가 맞는 즉시 멈춘다
+while e4_state="$(moved qcut) $(ehist qcut) $(esum qcut)"
+  [ "$e4_state" != "yes 1 1" ] && kill -0 "$e_run" 2>/dev/null && [ "$EPOCHSECONDS" -lt "$e4_dl" ]; do
+  sleep 0.5
+done
+kill -0 "$e_run" 2>/dev/null && e4_alive=alive || e4_alive=dead
+check "E4 행 정리 대기 중 = 이동 · history · summary 완료 · lifecycle 은 아직 대기(생존)" "yes 1 1 alive" "$e4_state $e4_alive"
+check "E4 대기 중 REGISTRY 그대로" yes "$(cmp -s "$ER" "$TMP/e4-before" && echo yes || echo no)"
+kill -TERM "$e_run" 2>/dev/null; wait "$e_run"; e4_rc=$?
+tl=("$ER".tmp*); [ -e "${tl[0]-}" ] || tl=()
+check "E4 TERM 으로 잘림(143) · REGISTRY 그대로 · 임시 파일 0" "143 yes 0" "$e4_rc $(cmp -s "$ER" "$TMP/e4-before" && echo yes || echo no) ${#tl[@]}"
 _registry_lock_drop "$EL" "$e_tok"
 kill "$e_live" 2>/dev/null; wait "$e_live" 2>/dev/null
 
