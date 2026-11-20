@@ -4,7 +4,7 @@
 #
 # 사용 (스크립트 — 잠금·실행·해제를 한 프로세스 안에서):
 #   . ~/.claude/custom-plugin/taskflow/bin/lib/regression-lock.sh
-#   regression_lock "claude_iss1348-regression (THINK-SUB 측정)"
+#   regression_lock "claude_iss1348-regression (THINK-SUB 측정)"   # 기본 = 저우선. code-loop 회귀 게이트만 regression_lock_high
 #   trap regression_unlock EXIT
 #   php vendor/bin/phpunit ...
 #   regression_unlock
@@ -43,11 +43,33 @@ regression_lock_reclaim() {
   rmdir "$mark" 2>/dev/null || true
 }
 
-# $1 = 소유 설명(선택, 진단용 — `owner` 파일). 잡을 때까지 기다린다
-regression_lock() {
-  local p
+# 살아 있는 우선 대기자 수. 주인이 죽은 대기 표지는 치운다
+regression_lock_waiters() {
+  local f n=0
+  for f in "$REGRESSION_LOCK.wait-"*; do
+    [ -e "$f" ] || continue
+    if kill -0 "${f##*.wait-}" 2>/dev/null; then n=$((n + 1)); else rm -f "$f"; fi
+  done
+  echo "$n"
+}
+
+# $1 = 소유 설명(선택, 진단용 — `owner` 파일). 잡을 때까지 기다린다.
+# 기본은 저우선 — 우선 대기자가 있으면 시도하지 않고 양보한다. 기아 방지로 LOW_MAX_WAIT 초가 지나면 똑같이 경합한다.
+# 규칙을 모르는 새 호출자(측정 스크립트)가 자동으로 저우선이 되도록 기본을 이쪽에 둔다
+regression_lock() { regression_lock_acquire low "${1:-}"; }
+# 우선(code-loop 회귀 게이트 전용) — 기다리는 동안 대기 표지($REGRESSION_LOCK.wait-$BASHPID)를 세워 저우선을 비키게 한다.
+# 표지는 디렉토리가 아니라 파일이다 — 잠금 옆 run 디렉토리를 훑는 도구가 run 으로 오인하지 않게
+regression_lock_high() { regression_lock_acquire high "${1:-}"; }
+
+regression_lock_acquire() {
+  local mode="$1" p since
   mkdir -p "$(dirname "$REGRESSION_LOCK")"
-  until mkdir "$REGRESSION_LOCK" 2>/dev/null; do
+  [ "$mode" = high ] && : > "$REGRESSION_LOCK.wait-$BASHPID"
+  since=$(date +%s)
+  until { [ "$mode" = high ] \
+          || [ $(( $(date +%s) - since )) -ge "${REGRESSION_LOCK_LOW_MAX_WAIT:-1800}" ] \
+          || [ "$(regression_lock_waiters)" -eq 0 ]; } \
+        && mkdir "$REGRESSION_LOCK" 2>/dev/null; do
     p=$(cat "$REGRESSION_LOCK/pid" 2>/dev/null || true)
     if { [ -n "$p" ] && ! kill -0 "$p" 2>/dev/null; } \
        || { [ -z "$p" ] && [ "$(regression_lock_age "$REGRESSION_LOCK")" -gt "$REGRESSION_LOCK_STALE_SEC" ]; }; then
@@ -56,7 +78,8 @@ regression_lock() {
     sleep "${REGRESSION_LOCK_POLL_SEC:-10}"
   done
   echo "$BASHPID" > "$REGRESSION_LOCK/pid"
-  if [ -n "${1:-}" ]; then printf '%s\t%s\n' "$1" "$(date '+%Y-%m-%d %H:%M:%S')" > "$REGRESSION_LOCK/owner"; fi
+  rm -f "$REGRESSION_LOCK.wait-$BASHPID"
+  if [ -n "${2:-}" ]; then printf '%s\t%s\n' "$2" "$(date '+%Y-%m-%d %H:%M:%S')" > "$REGRESSION_LOCK/owner"; fi
 }
 
 regression_unlock() {

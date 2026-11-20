@@ -84,10 +84,36 @@ w2 1 & w2 2 & w2 3 & w2 4 & wait
 check "겹침 0" 0 "$(awk '{ if ($1=="in") { if (cur!="") bad++; cur=$2 } else { if (cur!=$2) bad++; cur="" } } END { print bad+0 }' "$TMP/trace2")"
 check "4회 진입" 4 "$(grep -c '^in' "$TMP/trace2")"
 
+echo "== J. 저우선(측정)은 먼저 기다렸어도 우선 대기자(code-loop)에게 양보한다 =="
+: > "$TMP/trace3"
+( . "$LIB"; regression_lock_high holder; touch "$TMP/j.held"; for i in $(seq 100); do [ -e "$TMP/j.go" ] && break; sleep 0.1; done; regression_unlock ) &
+for i in $(seq 50); do [ -e "$TMP/j.held" ] && break; sleep 0.1; done
+( . "$LIB"; regression_lock think; echo low >> "$TMP/trace3"; sleep 0.3; regression_unlock ) &
+sleep 0.5
+( . "$LIB"; regression_lock_high loop; echo high >> "$TMP/trace3"; sleep 0.3; regression_unlock ) &
+for i in $(seq 50); do compgen -G "$REGRESSION_LOCK.wait-*" > /dev/null && break; sleep 0.1; done
+touch "$TMP/j.go"; wait
+check "우선 대기자가 먼저" "high low" "$(tr '\n' ' ' < "$TMP/trace3" | sed 's/ $//')"
+check "대기 표지 정리" 0 "$(compgen -G "$REGRESSION_LOCK.wait-*" | grep -c .)"
+check "잠금 옆에 디렉토리를 남기지 않는다(run 디렉토리 오인 방지)" 0 "$(find "$(dirname "$REGRESSION_LOCK")" -mindepth 1 -maxdepth 1 -type d | grep -c .)"
+# 대조 — 우선 대기자가 없으면 저우선도 바로 잡는다
+check "경쟁자 없으면 저우선 즉시 획득" GOT "$( . "$LIB"; regression_lock; echo GOT; regression_unlock )"
+
+echo "== K. 저우선 기아 방지 · 죽은 대기 표지 =="
+sleep 60 & live=$!
+: > "$REGRESSION_LOCK.wait-$live"
+check "살아 있는 우선 대기자가 있으면 저우선은 1초 안에 못 잡는다" TIMEOUT "$(timeout 1 bash -c '. "$1"; regression_lock; echo GOT' _ "$LIB" || echo TIMEOUT)"
+check "LOW_MAX_WAIT 가 지나면 경합한다" GOT "$( . "$LIB"; REGRESSION_LOCK_LOW_MAX_WAIT=0 regression_lock; echo GOT; regression_unlock )"
+kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
+check "주인이 죽은 표지는 무시·정리" GOT "$( . "$LIB"; regression_lock; echo GOT; regression_unlock )"
+check "죽은 표지 삭제" 0 "$([ -e "$REGRESSION_LOCK.wait-$live" ] && echo 1 || echo 0)"
+rm -rf "$REGRESSION_LOCK" 2>/dev/null
+
 echo "== E. 기본 자리 · code-loop 배선 =="
 check "기본 자리 = code-loop 잠금" "$HOME/.claude/state/code-loop/.regression.lock" "$( unset REGRESSION_LOCK; . "$LIB"; echo "$REGRESSION_LOCK" )"
 check "code-loop 가 lib 를 source" 1 "$(grep -c '^\. .*lib/regression-lock\.sh" \\$' "$SUT")"
 check "source 실패면 멈춘다(fail-closed)" 1 "$(grep -A1 '^\. .*lib/regression-lock\.sh" \\$' "$SUT" | grep -c 'exit 1')"
+check "code-loop 게이트 2곳은 우선 잠금" 2 "$(grep -c '^  regression_lock_high$' "$SUT")"
 check "code-loop 에 자체 정의 없음" 0 "$(grep -c '^regression_lock()\|^regression_unlock()' "$SUT")"
 
 echo "===== PASS $pass / FAIL $fail ====="

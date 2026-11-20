@@ -1338,7 +1338,7 @@ regression_gate() {
     return 0
   fi
   echo "=== [reg-$nn] 셸 회귀 게이트 — 전 run 공통 잠금 대기"
-  regression_lock
+  regression_lock_high
   { echo "# 셸 회귀 게이트 (라운드 $nn)"; echo; } > "$report"
   while IFS= read -r cmd; do
     [ -n "$cmd" ] || continue
@@ -1541,7 +1541,7 @@ phpstan_presettle_line() {
   printf 'includes:\n\t- "%s/%s"\nparameters:\n\ttmpDir: "%s/phpstan-tmp"\n' "$rootm" "$neon" "$dirm" > "$wrap"
   printf -v cmd 'php vendor/bin/phpstan analyse -c %q --error-format=raw --no-progress --no-interaction --memory-limit=%q' "$dirm/phpstan-presettle.neon" "$mem"
 
-  regression_lock
+  regression_lock_high
   regression_run "$root" "$cmd" "$out" "$min"; rc=$?
   regression_unlock
 
