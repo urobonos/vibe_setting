@@ -23,6 +23,10 @@
 #   F. registry_release_session(/taskflow:done 끝 — 본 세션 active 행 일괄 paused) — 본 세션 active 행만 바꿈 · 남이 lock 을 쥐면 첫 행
 #      대기 초과 뒤 남은 행은 시도하지 않음(대기 = 호출 1회 예산, 행 수에 비례하지 않음) · 바뀐 행만 집계하고 실패 건수 보고(rc 1) ·
 #      lifecycle 은 env 재시도 상한과 무관하게 호출부 예산으로 hook 안에서 끝남.
+#   G. working-lifecycle 외부 명령 수 — 경로마다 외부 명령 목록·서브셸 수가 실측 기준값 그대로인가: 일반 파일 Edit·일반 프롬프트(stdin 을
+#      읽는 cat 하나 · 서브셸 1) · 완료 이동(.bak 충돌·step·작업분석 전파 포함 — 문자열 가공 명령(basename·dirname·tr·date·sed·head) 0 ·
+#      product 폴더 수와 무관) · 진행 중 문서 Edit · Self-Critique 헤딩 오류 · 잔여 미체크 이동 차단 · 자연어 done · /taskflow:done.
+#      (외부 명령 수를 고정하는 이유 = working-lifecycle.sh 머리 주석)
 
 set -u
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -588,6 +592,100 @@ check "F3 대기 = 행 정리(E2)와 같은 호출부 예산 (첫 행 대기 초
 check "F3 실패 건수 보고 · REGISTRY 그대로" "yes yes" "$(grep -q '2건 lock 대기 초과' "$TMP/f3-err" && echo yes || echo no) $(cmp -s "$REGISTRY_PATH" "$TMP/f3-before" && echo yes || echo no)"
 _registry_lock_drop "$REGISTRY_LOCK" "$f_tok"
 kill "$f_live" 2>/dev/null; wait "$f_live" 2>/dev/null
+
+# ═══ G. working-lifecycle 외부 명령 수 ═══════════════════════════════
+# lifecycle 1회를 xtrace(BASH_XTRACEFD · PS4 에 BASHPID)로 받아 명령 단어가 외부 파일(type -t = file)인 줄을 세고, 서브셸 = 트레이스에 나온 BASHPID 수 − 1.
+#   격리 HOME 에 logs 를 미리 둔다(log-helper 는 처음 한 번 mkdir 한다). type -t 결과는 파일 리다이렉트로 받아 캐시 — 세는 쪽도 fork 를 늘리지 않게.
+#   기준값 = 경로마다 "명령:횟수(처음 나온 순) 서브셸 수" 실측 그대로. 셸 내장 변환은 분기(.bak·step·전파·마커 미충족·잔여·done)마다 흩어져 있어
+#   그 분기를 지나는 입력과 절대 기준값이 있어야 하나만 되돌려도 red 다(상대 비교·문자열 명령 0 만으로는 grep·python3·서브셸 되돌림을 못 본다).
+#   lib 가 바뀌어 값이 달라지면 그 차이가 곧 hook 비용 변화다 — 차이를 확인하고 기준값을 고친다.
+GH="$TMP/g-home"; GW="$GH/.claude/docs/working/20261118"; GT="$GH/.claude/docs/infra/tasks"
+mkdir -p "$GW" "$GT/20261118" "$GH/.claude/docs/references" "$GH/.claude/logs" "$TMP/g-sessions"
+printf '# infra tasks 이력\n\n' >"$GT/history.md"; printf '# infra 작업 요약\n\n## 진행 작업\n\n' >"$GT/20261118/summary.md"
+printf '| slug | product | session_id | started | last_update | status | cwd | working_file |\n|------|---------|-----------|---------|-------------|--------|-----|-------------|\n' >"$TMP/g-REGISTRY.md"
+g_trace() {  # <입력 JSON> | g_trace <트레이스 파일>
+  env HOME="$GH" REGISTRY_PATH="$TMP/g-REGISTRY.md" REGISTRY_LOCK="$TMP/g-lock.d" SESSIONS_DIR="$TMP/g-sessions" DISPATCH_LOCK="$TMP/g-dlock.d" \
+    BASH_XTRACEFD=9 PS4='+[$BASHPID] ' bash -x "$LIFECYCLE" >/dev/null 2>"$1.err" 9>"$1"
+}
+g_prompt() { printf '{"session_id":"%s","cwd":"C:/Works/infra","hook_event_name":"UserPromptSubmit","prompt":"%s"}' "$A_SID" "$1"; }   # g_prompt <프롬프트> — 그 프롬프트의 UserPromptSubmit 입력
+declare -A g_type=()
+g_count() {  # g_count <트레이스> → G_LIST "명령:횟수 …"(외부 명령, 처음 나온 순) · G_S 서브셸 수 · G_STR 문자열 가공 명령 수
+  local line w t
+  local -A pids=() n=()
+  local order=()
+  G_STR=0; G_LIST=""
+  while IFS= read -r line; do
+    [[ $line =~ ^\++\[([0-9]+)\]\ ([^ ]+) ]] || continue
+    pids[${BASH_REMATCH[1]}]=1; w=${BASH_REMATCH[2]}
+    [[ $w == *=* ]] && continue   # 대입
+    if [ -z "${g_type[$w]+x}" ]; then t=""; type -t -- "$w" >"$TMP/g-type" 2>/dev/null; read -r t <"$TMP/g-type"; g_type[$w]=$t; fi
+    [ "${g_type[$w]}" = file ] || continue
+    [ -n "${n[$w]+x}" ] || order+=("$w"); n[$w]=$(( ${n[$w]:-0} + 1 ))
+    case $w in basename | dirname | tr | date | sed | head) G_STR=$((G_STR + 1)) ;; esac
+  done <"$1"
+  G_S=$(( ${#pids[@]} - 1 ))
+  for w in "${order[@]}"; do G_LIST+="${G_LIST:+ }$w:${n[$w]}"; done
+}
+
+# G1 일반 파일 Edit — 선필터에서 끝난다(정규화 서브셸도 없음)
+e_json "C:/Works/infra/README.md" | g_trace "$TMP/g1.trace"; g_count "$TMP/g1.trace"
+check "G1 일반 파일 Edit — 외부 명령 = stdin 의 cat 하나 · 서브셸 1" "cat:1 1" "$G_LIST $G_S"
+
+# G2 일반 프롬프트 — 프롬프트 추출·키워드 판정까지 셸 내장
+g_prompt "지금은 측정만 하고있는거 맞지?" | g_trace "$TMP/g2.trace"; g_count "$TMP/g2.trace"
+check "G2 일반 프롬프트 — 외부 명령 = stdin 의 cat 하나 · 서브셸 1" "cat:1 1" "$G_LIST $G_S"
+
+# G3 완료 이동 — 기존 대상(.bak 충돌) · step 1개 · 작업분석 링크 2개(없는 문서 · 그 작업 행이 있는 문서)로 이동의 분기를 전부 지난다.
+#   product 판정 루프(폴더마다)에 fork 가 없으면 폴더를 30개 늘려도 목록이 같다. 결과도 확인한다(중간에 죽은 실행은 목록이 짧아진다)
+g_move_doc() {  # g_move_doc <작업명> — 완료 문서 + 기존 대상 + step + 작업분석 문서
+  local d="$GT/20261118/$1"
+  mkdir -p "$d"; printf 'old\n' >"$d/2026-11-18-$1-unified.md"
+  printf 'step\n' >"$GW/2026-11-18-infra-$1-step-01-x.md"
+  printf '| %s | ⏳ Plan | [w](~/.claude/docs/working/20261118/2026-11-18-infra-%s.md) |\n' "$1" "$1" >"$GH/.claude/docs/infra/작업분석-$1.md"
+  printf 'Status: Done\n\n출처: ~/.claude/docs/infra/작업분석-none.md\n출처: ~/.claude/docs/infra/작업분석-%s.md\n\n## Self-Critique\n- ok\n' "$1" >"$GW/2026-11-18-infra-$1.md"
+}
+g_move_ok() {  # g_move_ok <작업명> → 이동(대상 = 새 문서) · .bak(= 이전 대상) · step · 전파(그 행 ✓ Done) 각 y/n
+  local d="$GT/20261118/$1" r=""
+  grep -q '^Status: Done' "$d/2026-11-18-$1-unified.md" && r+=y || r+=n
+  grep -qx 'old' "$d/2026-11-18-$1-unified.md.bak-"* 2>/dev/null && r+=y || r+=n
+  [ -f "$d/steps/01-x.md" ] && r+=y || r+=n
+  grep -q '✓ Done' "$GH/.claude/docs/infra/작업분석-$1.md" && r+=y || r+=n
+  echo "$r"
+}
+g_move_doc gmove1
+e_json "$GW/2026-11-18-infra-gmove1.md" | g_trace "$TMP/g3a.trace"; g_count "$TMP/g3a.trace"; g3a="$G_LIST $G_S"; g3a_str=$G_STR
+mkdir -p "$GH/.claude/docs/gp"{1..30}
+g_move_doc gmove2
+e_json "$GW/2026-11-18-infra-gmove2.md" | g_trace "$TMP/g3b.trace"; g_count "$TMP/g3b.trace"
+check "G3 완료 이동 2회 — 이동·.bak·step·전파 (+0 · +30)" "yyyy yyyy" "$(g_move_ok gmove1) $(g_move_ok gmove2)"
+check "G3 문자열 가공 명령(basename·dirname·tr·date·sed·head) 0 — +0 · +30" "0 0" "$g3a_str $G_STR"
+check "G3 완료 이동 — 외부 명령·서브셸 = 기준" "cat:2 grep:4 awk:2 mkdir:3 cp:1 sort:1 mv:3 python3:2 mktemp:1 rm:2 6" "$g3a"
+check "G3 product 폴더 +30 — 목록이 +0 과 같다(폴더마다 fork 없음)" "$g3a" "$G_LIST $G_S"
+
+# G4 진행 중 working 문서 Edit — Status 없음에서 끝난다(마커 판정 1회 — 사유를 고르려고 다시 읽지 않는다)
+printf '# 진행 중\n' >"$GW/2026-11-18-infra-gwip.md"
+e_json "$GW/2026-11-18-infra-gwip.md" | g_trace "$TMP/g4.trace"; g_count "$TMP/g4.trace"
+check "G4 진행 중 문서 Edit — 외부 명령·서브셸 = 기준" "cat:1 grep:1 2" "$G_LIST $G_S"
+
+# G5 Status: Done + h3 Self-Critique — 헤딩 레벨 경고 경로 (head = lifecycle 밖 공용 lib template-patterns 의 헤딩 감지)
+printf 'Status: Done\n\n### Self-Critique\n- ok\n' >"$GW/2026-11-18-infra-gcrit.md"
+e_json "$GW/2026-11-18-infra-gcrit.md" | g_trace "$TMP/g5.trace"; g_count "$TMP/g5.trace"
+check "G5 Self-Critique 헤딩 레벨 오류 — 외부 명령·서브셸 = 기준" "cat:1 grep:3 head:1 5" "$G_LIST $G_S"
+
+# G6 완료 마커 + 잔여 미체크 — 이동 차단 경고에서 끝나고 문서는 working 에 남는다
+printf 'Status: Done\n\n## Self-Critique\n- ok\n\n## 잔여\n- [ ] x\n' >"$GW/2026-11-18-infra-gres.md"
+e_json "$GW/2026-11-18-infra-gres.md" | g_trace "$TMP/g6.trace"; g_count "$TMP/g6.trace"
+check "G6 잔여 미체크 — 이동 차단(문서 잔존) · 외부 명령·서브셸 = 기준" "yes cat:1 grep:2 awk:1 2" "$(exists "$GW/2026-11-18-infra-gres.md") $G_LIST $G_S"
+
+# G7 자연어 done — 이동하지 않고 대상만 센다 (working 의 G4·G5·G6 문서 중 마커 충족 = G6 1건)
+g_prompt "작업 완료 정리해줘" | g_trace "$TMP/g7.trace"; g_count "$TMP/g7.trace"
+check "G7 자연어 done — 외부 명령·서브셸 = 기준" "cat:1 grep:5 1" "$G_LIST $G_S"
+
+# G8 /taskflow:done — 미충족 2건(G4·G5) 스킵 사유 · G6 강제 이동 · dispatch 정리 · 본 세션 해제
+#   (dirname 3 · date · tr = lifecycle 밖 공용 lib dispatch-utils — 소스 시점 dirname 2 · dispatch_init_if_missing · dispatch_purge_done ·
+#   dispatch_tag_sanitize)
+g_prompt "/taskflow:done" | g_trace "$TMP/g8.trace"; g_count "$TMP/g8.trace"
+check "G8 /taskflow:done — G6 문서 이동 · 외부 명령·서브셸 = 기준" "yes cat:2 grep:7 mkdir:5 sort:1 mv:2 python3:1 awk:4 rm:1 dirname:3 date:1 rmdir:2 tr:1 18" "$(exists "$GT/20261118/gres/2026-11-18-gres-unified.md") $G_LIST $G_S"
 
 # ═══════════════════════════════════════════════════════════════════
 printf '\n────────────────────────────────────────\n'

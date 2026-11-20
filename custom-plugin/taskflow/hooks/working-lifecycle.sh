@@ -1,7 +1,12 @@
 #!/bin/bash
 # 공유 lib 는 하니스 hooks/lib 에 있다. 스크립트 위치 기준으로 찾아 $HOME 을 바꾼 테스트에서도
 # 같은 파일을 쓰고, 플러그인이 캐시 사본으로 로드돼 상대경로가 없으면 $HOME 으로 되돌아간다
-HARNESS_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../hooks/lib" 2>/dev/null && pwd)"
+# 문자열 가공(경로·날짜·패턴 판정)은 셸 내장으로 한다 (working-register.sh 와 같은 식) — Git Bash 는 fork 1회가 0.1~1초라
+#   폴더·파일마다 외부 명령을 부르면 hook timeout(10초)에 잘려 이동·history·summary 가 빠진다. 외부 명령은 파일을 읽고 쓸 때만
+#   (회귀 = hooks/tests/registry-hook-test.sh G)
+SELF_DIR="${BASH_SOURCE[0]//\\//}"
+case "$SELF_DIR" in */*) SELF_DIR="${SELF_DIR%/*}" ;; *) SELF_DIR=. ;; esac
+HARNESS_LIB="$SELF_DIR/../../../hooks/lib"
 [ -f "$HARNESS_LIB/hook-input.sh" ] || HARNESS_LIB="$HOME/.claude/hooks/lib"
 [ "${SKIP_HOOKS:-0}" = "1" ] && exit 0
 source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "working-lifecycle" "enter" "pid=$$"
@@ -27,7 +32,8 @@ source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "working-lifecycle"
 
 # shellcheck disable=SC1091
 source "$HARNESS_LIB/path-utils.sh" 2>/dev/null || true
-# stdin JSON 파싱 lib (bash-primary + python/grep fallback + CR 제거) — FILE_PATH/PROMPT 추출용
+# stdin JSON 파싱 lib (bash-primary + python/grep fallback + CR 제거) — FILE_PATH 추출용
+#   PROMPT 는 UserPromptSubmit 진입의 인라인 정규식이 뽑는다 (여기선 이 lib 가 로드됐는지만 본다)
 # shellcheck disable=SC1091
 source "$HARNESS_LIB/hook-input.sh" 2>/dev/null || true
 
@@ -54,7 +60,7 @@ fi
 # 정규식 SSOT = lib/template-patterns.sh.
 # 본 hook 의 has_completion_markers 는 lib 함수 wrapper 로 단순화.
 # shellcheck disable=SC1091
-source "$(dirname "${BASH_SOURCE[0]}")/lib/template-patterns.sh" 2>/dev/null || {
+source "$SELF_DIR/lib/template-patterns.sh" 2>/dev/null || {
   # lib 로드 실패 fallback — 인라인 정규식 보존 (회귀 안전성)
   # 정규식은 lib/template-patterns.sh has_status_done 과 동일 유지 (종결 키워드 4종, 단독 라인 엄격)
   has_status_done() { [ -f "$1" ] && grep -qE '^(Status|상태):[[:space:]]*(Done|완료|폐기|Abandoned)[[:space:]]*$' "$1"; }
@@ -68,8 +74,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/template-patterns.sh" 2>/dev/null || 
 # shellcheck disable=SC1091
 source "$HARNESS_LIB/registry-utils.sh" 2>/dev/null || true
 
+# 실패하면 깨진 조건을 WL_MISSING(status | critique)에 남긴다 — 호출부가 사유를 고르려고 같은 파일 grep 을 다시 돌리지 않게
 has_completion_markers() {
-  has_status_done "$1" && has_self_critique_h2 "$1"
+  WL_MISSING=status
+  has_status_done "$1" || return 1
+  WL_MISSING=critique
+  has_self_critique_h2 "$1" || return 1
+  WL_MISSING=
 }
 
 # 날짜 폴더(YYYYMMDD) 판정 — basename+정규식으로 fork 없이 판정한다.
@@ -90,16 +101,15 @@ move_working_to_tasks() {
   # ## 잔여/TODO/Follow-up 섹션에 - [ ] 잔존 시 이동 스킵. force 경로는 명시 강제라 우회.
   # SSOT: docs/working/20260723/2026-07-23-claude-harness-done-gate-residual-block.md
   if [ "$force" != "force" ] && has_residual_unchecked "$working_file"; then
-    echo "[working-lifecycle] $(basename "$working_file") — ## 잔여/TODO/Follow-up 섹션에 미체크박스(- [ ]) 잔존 → 이동 차단 (완료 아님). 강제 이동은 /taskflow:save now" >&2
+    echo "[working-lifecycle] ${working_file##*/} — ## 잔여/TODO/Follow-up 섹션에 미체크박스(- [ ]) 잔존 → 이동 차단 (완료 아님). 강제 이동은 /taskflow:save now" >&2
     return 1
   fi
 
-  local filename
-  filename=$(basename "$working_file")
+  local filename="${working_file##*/}"
 
   # 파일명 파싱: 2026-05-12-{product}-{작업명}.md
-  local date_part
-  date_part=$(echo "$filename" | grep -oE '^[0-9]{4}-[0-9]{2}-[0-9]{2}' | head -1)
+  local date_part=""
+  [[ "$filename" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}) ]] && date_part="${BASH_REMATCH[1]}"
   if [ -z "$date_part" ]; then
     echo "[working-lifecycle] $filename — 날짜 prefix 누락, 스킵" >&2
     return 1
@@ -115,8 +125,8 @@ move_working_to_tasks() {
   local docs_root="$HOME/.claude/docs"
   for candidate in "$docs_root"/*/; do
     [ -d "$candidate" ] || continue
-    local cand_name
-    cand_name=$(basename "$candidate")
+    local cand_name="${candidate%/}"
+    cand_name="${cand_name##*/}"
     case "$cand_name" in
       working|references) continue ;;
     esac
@@ -135,8 +145,7 @@ move_working_to_tasks() {
   fi
 
   # YYYYMMDD 변환
-  local yyyymmdd
-  yyyymmdd=$(echo "$date_part" | tr -d '-')
+  local yyyymmdd="${date_part//-/}"
 
   # 대상 경로
   local target_dir="$docs_root/$product/tasks/$yyyymmdd/$task_name"
@@ -150,7 +159,7 @@ move_working_to_tasks() {
   # 충돌 시 백업
   if [ -f "$target_file" ]; then
     local ts
-    ts=$(date +%Y%m%d-%H%M%S)
+    printf -v ts '%(%Y%m%d-%H%M%S)T' -1
     cp "$target_file" "${target_file}.bak-${ts}" 2>/dev/null
   fi
 
@@ -169,14 +178,12 @@ move_working_to_tasks() {
   # step 평면 파일 → steps/ 분배 이동 (보완형 step 정책)
   # working/YYYYMMDD/{date}-{product}-{task}-step-NN-{slug}.md → tasks/.../{task}/steps/NN-{slug}.md
   # (mv 는 PreToolUse hook 미경유 → tasks/ prefix 강제 우회. 사용자 preview 구조 steps/NN-slug.md 정합)
-  local working_dir
-  working_dir=$(dirname "$working_file")
+  local working_dir="${working_file%/*}"
   local step_prefix="${date_part}-${product}-${task_name}-step-"
   local moved_steps=0
   for step_file in "$working_dir/${step_prefix}"*.md; do
     [ -f "$step_file" ] || continue
-    local step_rest
-    step_rest=$(basename "$step_file")
+    local step_rest="${step_file##*/}"
     step_rest=${step_rest#"$step_prefix"}   # NN-{slug}.md
     mkdir -p "$target_dir/steps" 2>/dev/null
     if mv "$step_file" "$target_dir/steps/$step_rest" 2>/dev/null; then
@@ -190,14 +197,14 @@ move_working_to_tasks() {
   # 섹션 안에 entry 가 섞여 들어간다.
   local history="$docs_root/$product/tasks/history.md"
   local today_dot
-  today_dot=$(date +%Y.%m.%d)
+  printf -v today_dot '%(%Y.%m.%d)T' -1
   if [ ! -f "$history" ]; then
     printf "# %s tasks 이력\n\n" "$product" > "$history"
   fi
 
   local entry_line
-  entry_line=$(printf -- "- [%s](%s/%s/%s-%s-unified.md) — working/ → tasks/ 자동 이동 (unified)" \
-    "$task_name" "$yyyymmdd" "$task_name" "$date_part" "$task_name")
+  printf -v entry_line -- "- [%s](%s/%s/%s-%s-unified.md) — working/ → tasks/ 자동 이동 (unified)" \
+    "$task_name" "$yyyymmdd" "$task_name" "$date_part" "$task_name"
 
   python3 - "$history" "$today_dot" "$entry_line" "$date_part" "$task_name" <<'PYEOF'
 import sys
@@ -299,12 +306,12 @@ PYEOF
     while IFS= read -r meta_doc_raw; do
       [ -n "$meta_doc_raw" ] || continue
       local meta_doc="${meta_doc_raw/#\~/$HOME}"
-      [ -f "$meta_doc" ] || meta_doc=$(echo "$meta_doc" | sed 's|^C:|/c|')
+      [ -f "$meta_doc" ] || { [[ "$meta_doc" == C:* ]] && meta_doc="/c${meta_doc#C:}"; }
       [ -f "$meta_doc" ] || continue
       local prop_result
       prop_result=$(python3 "$prop_py_file" "$meta_doc" "$task_name" "$tasks_link_home" "${date_part}-${task_name}-unified.md")
       if [ "$prop_result" = "updated" ]; then
-        echo "[working-lifecycle] ✓ 전파: $(basename "$meta_doc") 인덱스 '$task_name' 행 → ✓ Done + tasks 링크" >&2
+        echo "[working-lifecycle] ✓ 전파: ${meta_doc##*/} 인덱스 '$task_name' 행 → ✓ Done + tasks 링크" >&2
       fi
     done <<< "$meta_docs_raw"
     rm -f "$prop_py_file" 2>/dev/null
@@ -333,34 +340,36 @@ if [ "$HOOK_EVENT" = "PostToolUse" ]; then
 
   [ -z "$FILE_PATH" ] && exit 0
 
+  # 정규화(서브셸 1회) 전에 필요조건으로 거른다 — 정규화는 구분자만 바꾸므로 docs·working 은 그대로 남는다 (working-register.sh 와 같은 선필터)
+  [[ "$FILE_PATH" == *docs*working* ]] || exit 0
+
   # Windows backslash → forward slash 정규화 (path-utils.sh::normalize_path SSOT)
   FILE_PATH_NORM=$(normalize_path "$FILE_PATH")
 
-  echo "$FILE_PATH_NORM" | grep -qE '/docs/working/[0-9]{8}/[^/]+\.md$' || exit 0
+  [[ "$FILE_PATH_NORM" =~ /docs/working/[0-9]{8}/[^/]+\.md$ ]] || exit 0
 
   # step 평면 파일은 마스터 이동 트리거 대상 아님 (보완형 step 정책)
   # {date}-{product}-{작업}-step-NN-{slug}.md — '-step-숫자-' 패턴. step frontmatter '상태: Done'
   # 이 마스터 완료 마커를 오트리거하는 것을 차단 (step 파일엔 ## Self-Critique 도 없지만 이중 가드)
-  if echo "$FILE_PATH_NORM" | grep -qE -- '-step-[0-9]+-[^/]*\.md$'; then exit 0; fi
+  [[ "$FILE_PATH_NORM" =~ -step-[0-9]+-[^/]*\.md$ ]] && exit 0
 
   # Windows 경로 변환
-  unix_path=$(echo "$FILE_PATH_NORM" | sed 's|^C:|/c|')
+  unix_path="$FILE_PATH_NORM"
+  [[ "$unix_path" == C:* ]] && unix_path="/c${unix_path#C:}"
   [ -f "$unix_path" ] || unix_path="$FILE_PATH_NORM"
   [ -f "$unix_path" ] || exit 0
 
   if has_completion_markers "$unix_path"; then
     move_working_to_tasks "$unix_path"
-  else
+  elif [ "$WL_MISSING" = critique ]; then
     # 양식 위반 침묵 실패 방지 — Status: Done 매칭 + ## Self-Critique 미매칭 시 stderr 경고
     # 정규식 SSOT: lib/template-patterns.sh
-    if has_status_done "$unix_path" && ! has_self_critique_h2 "$unix_path"; then
-      LOOSE_MATCH=$(detect_self_critique_wrong_heading "$unix_path")
-      echo "[working-lifecycle] $(basename "$unix_path") — Status: Done 매칭 but '## Self-Critique' (h2) 미매칭 → 자동 이동 스킵" >&2
-      if [ -n "$LOOSE_MATCH" ]; then
-        echo "                    감지: $LOOSE_MATCH (헤딩 레벨 불일치 — h2 '## ' 로 수정 필요)" >&2
-      fi
-      echo "                    SSOT: skills/task-docs/references/unified-template.md L10" >&2
+    LOOSE_MATCH=$(detect_self_critique_wrong_heading "$unix_path")
+    echo "[working-lifecycle] ${unix_path##*/} — Status: Done 매칭 but '## Self-Critique' (h2) 미매칭 → 자동 이동 스킵" >&2
+    if [ -n "$LOOSE_MATCH" ]; then
+      echo "                    감지: $LOOSE_MATCH (헤딩 레벨 불일치 — h2 '## ' 로 수정 필요)" >&2
     fi
+    echo "                    SSOT: skills/task-docs/references/unified-template.md L10" >&2
   fi
 
   exit 0
@@ -368,22 +377,29 @@ fi
 
 # ============= UserPromptSubmit 진입 =============
 if [ "$HOOK_EVENT" = "UserPromptSubmit" ]; then
-  # PROMPT 추출 = hook-input.sh (키워드 grep 용도 — bash-primary 의 escape 따옴표 절단은 허용 한계로 기록).
+  # PROMPT 추출 = bash 정규식 인라인 (위 hook_event_name 추출 · hook-input.sh hook_parse_field 의 1단과 같은 식 — $( ) 로 부르면 서브셸 1회).
+  #   값은 JSON 이스케이프 원문이다 (escape 따옴표에서 잘림 = 키워드 판정용 허용 한계). hook-input.sh 를 못 읽었으면 판정하지 않는다
+  #   (PostToolUse 의 `type -t hook_parse_file_path` 가드와 같다 — 판정 없이 통과).
   PROMPT=""
-  type -t hook_parse_field >/dev/null 2>&1 && PROMPT=$(hook_parse_field "prompt")
+  type -t hook_parse_field >/dev/null 2>&1 && [[ "$STDIN_DATA" =~ \"prompt\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && PROMPT="${BASH_REMATCH[1]}"
+
+  # 판정 정규식 (bash ERE. done 의 대소문자 무시는 셸 옵션을 바꾸지 않고 문자 클래스로)
+  WL_RE_KEYWORD='(작업[[:space:]]*완료|tasks[[:space:]]*이동|working[[:space:]]*정리|/taskflow:done|완료[[:space:]]*저장)'
+  WL_RE_DONE='(^|[[:space:]])[Dd][Oo][Nn][Ee]([[:space:]]|$|\.|,|!)'
+  WL_RE_SLASH='/(taskflow:)?done'
+  WL_RE_NEGATION='(하지[[:space:]]*마|말고|아직|안[[:space:]]|않|금지|보류)'
 
   # 명시 키워드 매칭 (case-insensitive 일부 + Korean)
-  if echo "$PROMPT" | grep -qE '(작업[[:space:]]*완료|tasks[[:space:]]*이동|working[[:space:]]*정리|/taskflow:done|완료[[:space:]]*저장)' \
-     || echo "$PROMPT" | grep -qiE '(^|[[:space:]])done([[:space:]]|$|\.|,|!)' ; then
+  if [[ "$PROMPT" =~ $WL_RE_KEYWORD ]] || [[ "$PROMPT" =~ $WL_RE_DONE ]]; then
 
     # ===== 경로 판별: 슬래시 명시(/taskflow:done·/done) vs 자연어 키워드 (오발동 가드) =====
     # 슬래시 명시 호출과 본문 마커 자동(PostToolUse)은 기존대로 확인 없이 즉시 이동. 자연어 경로에만 가드 적용.
     IS_SLASH_DONE=0
-    echo "$PROMPT" | grep -qE '/(taskflow:)?done' && IS_SLASH_DONE=1
+    [[ "$PROMPT" =~ $WL_RE_SLASH ]] && IS_SLASH_DONE=1
 
     if [ "$IS_SLASH_DONE" -eq 0 ]; then
       # [가드 1] 부정문 동반 시 발동 안 함 — "아직 done 처리 하지 마" 류 오발동 차단
-      if echo "$PROMPT" | grep -qE '(하지[[:space:]]*마|말고|아직|안[[:space:]]|않|금지|보류)'; then
+      if [[ "$PROMPT" =~ $WL_RE_NEGATION ]]; then
         echo "[working-lifecycle] done 키워드 매칭 but 부정 표현 동반 → 자동 이동 발동 안 함 (오발동 가드)" >&2
         exit 0
       fi
@@ -398,10 +414,10 @@ if [ "$HOOK_EVENT" = "UserPromptSubmit" ]; then
         is_date_dir "$dir" || continue   # 날짜 폴더만 대상 (backlog/ 등 비-날짜 폴더 제외)
         for f in "$dir"*.md; do
           [ -f "$f" ] || continue
-          basename "$f" | grep -qE -- '-step-[0-9]+-' && continue   # step 평면 파일 제외
+          [[ "${f##*/}" =~ -step-[0-9]+- ]] && continue   # step 평면 파일 제외
           if has_completion_markers "$f"; then
             pending_count=$((pending_count + 1))
-            pending_names="${pending_names}${pending_names:+, }$(basename "$f")"
+            pending_names="${pending_names}${pending_names:+, }${f##*/}"
           fi
         done
       done
@@ -443,13 +459,13 @@ if [ "$HOOK_EVENT" = "UserPromptSubmit" ]; then
         [ -f "$f" ] || continue
         if ! has_completion_markers "$f"; then
           # 미충족 사유를 조건별로 분리 출력한다 — 통합 메시지는 어느 조건이 깨졌는지
-          # 알려주지 않아 "hook 고장" 오진을 유발할 수 있다.
-          if ! has_status_done "$f"; then
+          # 알려주지 않아 "hook 고장" 오진을 유발할 수 있다. (깨진 조건 = 판정이 남긴 WL_MISSING)
+          if [ "$WL_MISSING" = status ]; then
             skip_reason="종결 마커 부재 — 'Status: Done'(또는 완료/폐기/Abandoned) **단독 라인** 필요. 요약·사유는 '> 완료 요약: ...' 인용문으로 분리"
           else
             skip_reason="'## Self-Critique' (h2) 부재"
           fi
-          echo "[working-lifecycle] $(basename "$f") — $skip_reason → 스킵" >&2
+          echo "[working-lifecycle] ${f##*/} — $skip_reason → 스킵" >&2
           skipped_count=$((skipped_count + 1))
           continue
         fi
@@ -473,18 +489,16 @@ if [ "$HOOK_EVENT" = "UserPromptSubmit" ]; then
     #  working/ 이동과 대칭: 완료된 분배 문서를 {product}/tasks/{today}/dispatch-archive/ 로 이동.
     #  dispatch_purge_done 이 lock 안 원자 처리 → 다중 세션 race 차단. 미가용 시 비차단 skip.
     #  SSOT: custom-plugin/taskflow/hooks/lib/dispatch-utils.sh::dispatch_purge_done
-    if source "$(dirname "${BASH_SOURCE[0]}")/lib/dispatch-utils.sh" 2>/dev/null; then
+    if source "$SELF_DIR/lib/dispatch-utils.sh" 2>/dev/null; then
       purge_result="$(dispatch_purge_done 2>/dev/null)"
       [ -n "$purge_result" ] && echo "[working-lifecycle] $purge_result" >&2
 
       # 본 세션 점유 release (/taskflow:done 세션 마무리 시 orphan 방지)
       #  session_id 가용 시 본 sid 의 DISPATCH claim(available 복귀) + REGISTRY entry(paused) 를
       #  함께 release. Stop hook(working-release.sh) 안전망과 중복이나, 슬래시 명시 시 즉시 정리.
-      WL_SID=$(echo "$STDIN_DATA" | python3 -c "
-import json,sys
-try: print(json.load(sys.stdin).get('session_id',''))
-except: print('')
-" 2>/dev/null)
+      #  session_id = bash 정규식 (working-release.sh 와 같은 식 — python 기동 없음)
+      WL_SID=""
+      [[ "$STDIN_DATA" =~ \"session_id\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]] && WL_SID="${BASH_REMATCH[1]}"
       if [ -n "$WL_SID" ]; then
         WL_SID8="${WL_SID:0:8}"
         rel_d="$(dispatch_release_session "$WL_SID8" 2>/dev/null)"
