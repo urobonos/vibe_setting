@@ -17,7 +17,9 @@
 #      (막 만든 디렉토리에 늦은 회수자의 소유자 파일이 끼면 양보).
 #   E. working-lifecycle 완료 이동의 REGISTRY 행 정리 — lib(lock + 소유자별 임시 파일) 경유 · 결과는 구판 awk 와 같음(정제해도 그대로인 작업명) ·
 #      살아 있는 lock 소유자가 있으면 쓰지 않고 짧은 대기 예산 안에서 포기(행 1개 잔존 — env 재시도 상한보다 호출부 예산이 우선) ·
-#      lib 를 못 읽으면 lock 없이 쓰지 않고 건너뜀 · 그 대기가 hook timeout 에 잘려도 history·summary 는 이미 끝났음(행 정리 = 이동의 마지막 단계).
+#      lib 를 못 읽으면 lock 없이 쓰지 않고 건너뜀 · 그 대기가 hook timeout 에 잘려도 history·summary 는 이미 끝났음(행 정리 = 이동의 마지막 단계) ·
+#      정제로 바뀌는 작업명(`#`·공백·괄호)도 행·session lock 을 등록과 같은 정제 키로 정리 · 정제 키가 세션 폴더 바로 아래 한 칸이 아니면
+#      (빈 키·`.`·`..`·`/`) 세션 폴더 자체나 그 밖은 건드리지 않음.
 
 set -u
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -165,8 +167,10 @@ done
 check "C 등록 결과 (timing-1~3)" 3 "$(grep -cE '^\| timing-[123] \| infra \| aaaaaaaa \|' "$REG")"
 
 # ═══ D. lock 회수·해제 ══════════════════════════════════════════════
-# 잠금 함수를 이 셸에서 직접 부른다(격리 lock·REGISTRY 경로). 재시도 횟수를 줄여 "기다리지 않고 회수했는가"를 본다.
-REGISTRY_PATH="$TMP/d-REGISTRY.md"; REGISTRY_LOCK="$TMP/d-lock.d"
+# 잠금 함수를 이 셸에서 직접 부른다(격리 lock·REGISTRY·세션 폴더 경로). 재시도 횟수를 줄여 "기다리지 않고 회수했는가"를 본다.
+#   lib 는 source 할 때 비어 있는 경로 변수를 실제 경로(~/.claude/…)로 채우므로 source 전에 정한다 — 뒤 구간의 호출이 경로 접두를 빠뜨려도
+#   실제 REGISTRY·lock·세션 lock 을 건드리지 않게.
+REGISTRY_PATH="$TMP/d-REGISTRY.md"; REGISTRY_LOCK="$TMP/d-lock.d"; SESSIONS_DIR="$TMP/d-sessions"
 source "$LIB_DIR/registry-utils.sh"
 LK="$REGISTRY_LOCK"; REGISTRY_LOCK_SLEEP=0.05
 entries() { local -a e=("$LK"/*); [ -e "${e[0]-}" ] || e=(); printf '%s ' "${e[@]##*/}"; }
@@ -490,6 +494,33 @@ tl=("$ER".tmp*); [ -e "${tl[0]-}" ] || tl=()
 check "E4 TERM 으로 잘림(143) · REGISTRY 그대로 · 임시 파일 0" "143 yes 0" "$e4_rc $(cmp -s "$ER" "$TMP/e4-before" && echo yes || echo no) ${#tl[@]}"
 _registry_lock_drop "$EL" "$e_tok"
 kill "$e_live" 2>/dev/null; wait "$e_live" 2>/dev/null
+
+# E5 정제로 바뀌는 작업명(`fix#1`) — REGISTRY 행과 session lock 을 등록과 같은 정제 키(fix1)로 정리한다.
+#   등록(registry_add · session_lock_create)이 정제 키로 만들므로 원문으로 찾으면 lock 이 남는다. 접두 slug(fix1-2) lock 은 남아야 한다.
+#   session_lock_create 는 테스트 셸에서 부르므로 lifecycle 과 같은 세션 폴더($TMP/e-sessions)를 호출 앞에 준다.
+e_rows fix1; oracle fix1 "$ER" >"$TMP/e5-oracle"
+for e_s in "fix#1 aaaaaaaa" "fix#1 bbbbbbbb" "fix1-2 aaaaaaaa"; do SESSIONS_DIR="$TMP/e-sessions" session_lock_create "${e_s% *}" "${e_s#* }"; done
+done_doc 'fix#1'; run_lifecycle "$LIFECYCLE" "$W/2026-11-18-infra-fix#1.md"
+check "E5 'fix#1' 이동 · history" "yes 1" "$(moved 'fix#1') $(ehist 'fix#1')"
+check "E5 REGISTRY — 정제 키 fix1 행만 제거 (구판 awk 에 정제 키를 준 결과와 동일)" yes "$(cmp -s "$ER" "$TMP/e5-oracle" && echo yes || echo no)"
+check "E5 session lock — 정제 키 폴더 삭제 · 접두 slug(fix1-2) lock 유지" "no yes" "$(exists "$TMP/e-sessions/fix1") $(exists "$TMP/e-sessions/fix1-2/aaaaaaaa.lock")"
+
+# E5b 정제하면 빈 키가 되는 작업명(`###`) — session lock 정리가 세션 폴더($SESSIONS_DIR) 자체를 지우지 않는다 (비어 있어도).
+mkdir -p "$TMP/e5b-sessions"; cp -- "$ER" "$TMP/e5b-before"
+done_doc '###'; run_lifecycle "$LIFECYCLE" "$W/2026-11-18-infra-###.md" SESSIONS_DIR="$TMP/e5b-sessions"
+check "E5b '###' 이동 · 빈 세션 폴더 유지 · REGISTRY 그대로" "yes yes yes" "$(moved '###') $(exists "$TMP/e5b-sessions") $(cmp -s "$ER" "$TMP/e5b-before" && echo yes || echo no)"
+
+# E5c 정제해도 `.`·`..`·`/` 가 남는 키(파일명 `…-infra-...md` 면 작업명 `..`) — 세션 폴더 바로 아래 한 칸이 아니면 지우지 않는다.
+#   가드가 빠지면 `..` 는 세션 폴더 밖(부모)의 *.lock 을 지운다. 실제로 지우지 않도록 rm·rmdir 를 함수로 감싸 부른 횟수만 센다.
+mkdir -p "$TMP/e5c/sessions/ok" "$TMP/e5c/out"
+e5c_calls() {  # e5c_calls <작업명> → 그 작업명으로 정리할 때 부른 rm·rmdir 수 (명령 치환 안에서만 감싼다)
+  local n=0
+  rm() { n=$((n + 1)); }
+  rmdir() { n=$((n + 1)); }
+  SESSIONS_DIR="$TMP/e5c/sessions" session_lock_remove_slug "$1"
+  echo "$n"
+}
+check "E5c 세션 폴더 밖 키(. · .. · ../out)는 rm·rmdir 0 · 정상 키(ok)는 2" "0 0 0 2" "$(e5c_calls .) $(e5c_calls ..) $(e5c_calls ../out) $(e5c_calls ok)"
 
 # ═══════════════════════════════════════════════════════════════════
 printf '\n────────────────────────────────────────\n'

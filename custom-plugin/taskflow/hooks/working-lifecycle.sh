@@ -313,10 +313,8 @@ PYEOF
     REGISTRY_LOCK_RETRIES=4 registry_remove_slug "$task_name" 2>/dev/null ||
       echo "[working-lifecycle] REGISTRY 행 정리 못 함 (lock 대기 초과) — '$task_name' 행 잔존" >&2
   fi
-  if [ -n "${SESSIONS_DIR:-}" ] && [ -d "$SESSIONS_DIR/$task_name" ]; then
-    rm -f "$SESSIONS_DIR/$task_name"/*.lock 2>/dev/null
-    rmdir "$SESSIONS_DIR/$task_name" 2>/dev/null || true
-  fi
+  # session lock 도 lib 로 — 등록(session_lock_create)과 같은 정제 키로 찾는다 (원문 경로면 `#`·공백·괄호가 든 작업명은 lock 이 남는다)
+  declare -F session_lock_remove_slug >/dev/null && session_lock_remove_slug "$task_name"
 
   echo "[working-lifecycle] ✓ 이동: $filename → tasks/$yyyymmdd/$task_name/${date_part}-${task_name}-unified.md" >&2
   return 0

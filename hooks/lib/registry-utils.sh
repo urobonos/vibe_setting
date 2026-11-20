@@ -445,6 +445,19 @@ session_lock_remove() {
   return 0
 }
 
+# 작업(slug)의 session lock 을 세션 무관하게 모두 지운다 (완료 이동). 폴더는 session_lock_create 와 같은 정제 키로 찾는다 —
+#   원문으로 찾으면 `#`·공백·괄호가 든 작업명은 lock 이 남는다. 키는 $SESSIONS_DIR 바로 아래 폴더 이름 하나여야 한다 — 정제는 `.`·`/` 를
+#   남기므로 빈 키·`.`(= $SESSIONS_DIR 자체)·`..`·`/` 가 든 키(= 그 밖)는 아무것도 하지 않는다 (`..` 면 부모 폴더의 *.lock 을 지운다).
+session_lock_remove_slug() {
+  local slug
+  registry_sanitize_into slug "$1"
+  case "$slug" in "" | . | .. | */*) return 0 ;; esac
+  [ -d "$SESSIONS_DIR/$slug" ] || return 0
+  rm -f "$SESSIONS_DIR/$slug"/*.lock 2>/dev/null
+  rmdir "$SESSIONS_DIR/$slug" 2>/dev/null || true
+  return 0
+}
+
 session_lock_list_stale() {
   local stale_hours="${STALE_HOURS:-24}"
   local stale_minutes=$((stale_hours * 60))
