@@ -31,6 +31,11 @@ source "$HARNESS_LIB/path-utils.sh" 2>/dev/null || true
 # shellcheck disable=SC1091
 source "$HARNESS_LIB/hook-input.sh" 2>/dev/null || true
 
+# REGISTRY lock 대기 예산 = 4회 — 행 정리(move_working_to_tasks)·/taskflow:done 끝 release 가 함께 쓴다 (호출 앞 대입이라 env REGISTRY_LOCK_RETRIES 보다 우선)
+#   근거 = 정상 임계 구역(awk+mv, 130행) 뒤 대기자 실측 최대 2회째 획득(fork 0.1~1.2초, 40회)의 2배.
+#   기본 50회면 남이 lock 을 쥔 동안 hook timeout(10초)에 잘리고, 일괄 이동은 파일마다 수십 초를 쓴다
+WL_LOCK_RETRIES=4
+
 STDIN_DATA=$(cat)
 
 # hook_event_name — bash 내장 (python 起動 제거)
@@ -309,8 +314,7 @@ PYEOF
   # Active Task Registry — 동일 slug 모든 entry + lock 일괄 정리 (작업 완료 신호)
   #   REGISTRY 쓰기는 lib 한 곳(lock + 소유자별 임시 파일)에서만 — lib 를 못 읽었으면 행 정리는 건너뛴다 (lock 없는 쓰기 금지)
   if declare -F registry_remove_slug >/dev/null; then
-    # 대기 예산 4회 = 정상 임계 구역(awk+mv, 130행) 뒤 대기자 실측 최대 2회째 획득(fork 0.1~1.2초, 40회)의 2배 — 기본 50회면 일괄 이동이 파일마다 수십 초를 쓴다
-    REGISTRY_LOCK_RETRIES=4 registry_remove_slug "$task_name" 2>/dev/null ||
+    REGISTRY_LOCK_RETRIES="$WL_LOCK_RETRIES" registry_remove_slug "$task_name" 2>/dev/null ||
       echo "[working-lifecycle] REGISTRY 행 정리 못 함 (lock 대기 초과) — '$task_name' 행 잔존" >&2
   fi
   # session lock 도 lib 로 — 등록(session_lock_create)과 같은 정제 키로 찾는다 (원문 경로면 `#`·공백·괄호가 든 작업명은 lock 이 남는다)
@@ -485,7 +489,7 @@ except: print('')
         WL_SID8="${WL_SID:0:8}"
         rel_d="$(dispatch_release_session "$WL_SID8" 2>/dev/null)"
         [ -n "$rel_d" ] && echo "[working-lifecycle] $rel_d" >&2
-        rel_r="$(registry_release_session "$WL_SID8" paused 2>/dev/null)"
+        rel_r="$(REGISTRY_LOCK_RETRIES="$WL_LOCK_RETRIES" registry_release_session "$WL_SID8" paused 2>/dev/null)"
         [ -n "$rel_r" ] && echo "[working-lifecycle] $rel_r" >&2
       fi
     fi

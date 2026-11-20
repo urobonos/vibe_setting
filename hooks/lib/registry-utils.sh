@@ -469,8 +469,9 @@ session_lock_list_stale() {
 # working-release.sh(Stop) 인라인 로직의 함수화 — save now·/taskflow:save 경로
 # 에서도 본 세션 점유 entry/lock 을 일괄 release 하기 위한 재사용 진입점.
 # 각 registry_update 가 자체 lock acquire/release (slug 추출은 lock 밖). stdout = 결과 1줄.
+# rc 1 = sid 가 비었거나, lock 대기 초과로 못 바꾼 행이 있음 (그 행은 active 로 남고 Stop hook 이 다시 paused 로 바꾼다).
 registry_release_session() {
-  local sid status slugs slug released=0
+  local sid status slugs slug released=0 failed=0
   registry_sanitize_into sid "$1"
   status="${2:-paused}"
   registry_sanitize_into status "$status"
@@ -488,13 +489,23 @@ registry_release_session() {
     return 0
   fi
 
+  # registry_update 의 실패 = lock 획득 실패뿐이다. 첫 실패 뒤 남은 행은 시도하지 않는다 — 같은 보유자가 쥐고 있는데
+  #   행마다 대기 예산을 다시 쓰면 전체 대기가 행 수에 비례해 hook timeout 을 넘는다 (대기 = 호출 1회 예산).
+  #   session lock 은 결과와 무관하게 행마다 지운다.
   while IFS= read -r slug; do
     [ -n "$slug" ] || continue
-    registry_update "$slug" "$sid" "$status" 2>/dev/null
+    if [ "$failed" -eq 0 ] && registry_update "$slug" "$sid" "$status" 2>/dev/null; then
+      released=$((released + 1))
+    else
+      failed=$((failed + 1))
+    fi
     session_lock_remove "$slug" "$sid" 2>/dev/null
-    released=$((released + 1))
   done <<< "$slugs"
 
+  if [ "$failed" -gt 0 ]; then
+    echo "[registry-utils] release_session: 본 세션($sid) entry ${released}건 → $status · ${failed}건 lock 대기 초과로 그대로(active)"
+    return 1
+  fi
   echo "[registry-utils] release_session: 본 세션($sid) entry ${released}건 → $status"
   return 0
 }

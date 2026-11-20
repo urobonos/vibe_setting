@@ -20,6 +20,9 @@
 #      lib 를 못 읽으면 lock 없이 쓰지 않고 건너뜀 · 그 대기가 hook timeout 에 잘려도 history·summary 는 이미 끝났음(행 정리 = 이동의 마지막 단계) ·
 #      정제로 바뀌는 작업명(`#`·공백·괄호)도 행·session lock 을 등록과 같은 정제 키로 정리 · 정제 키가 세션 폴더 바로 아래 한 칸이 아니면
 #      (빈 키·`.`·`..`·`/`) 세션 폴더 자체나 그 밖은 건드리지 않음.
+#   F. registry_release_session(/taskflow:done 끝 — 본 세션 active 행 일괄 paused) — 본 세션 active 행만 바꿈 · 남이 lock 을 쥐면 첫 행
+#      대기 초과 뒤 남은 행은 시도하지 않음(대기 = 호출 1회 예산, 행 수에 비례하지 않음) · 바뀐 행만 집계하고 실패 건수 보고(rc 1) ·
+#      lifecycle 은 env 재시도 상한과 무관하게 호출부 예산으로 hook 안에서 끝남.
 
 set -u
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -406,6 +409,16 @@ run_lifecycle() {  # run_lifecycle <스크립트> <문서> [추가 env...] [time
   e_json "$doc" |
     env "${e_env[@]}" "$@" bash "$script" >/dev/null 2>>"$TMP/e-err.txt"
 }
+tally_on() {  # tally_on <파일> — sleep 을 감싸 1회마다 <파일>에 점 1개를 붙인다. export 라 lifecycle(자식 bash)도 물려받는다 — 다 쓰면 tally_off
+  : >"$1"; export SLEEP_TALLY=$1
+  sleep() { printf . >>"$SLEEP_TALLY"; command sleep "$@"; }
+  export -f sleep
+}
+tally_off() {  # tally_off <변수> — 감싼 sleep 을 풀고 그동안 부른 횟수를 <변수>에 넣는다
+  local dots; dots=$(<"$SLEEP_TALLY")
+  unset -f sleep; unset SLEEP_TALLY
+  printf -v "$1" %d "${#dots}"
+}
 done_doc() { printf 'Status: Done\n\n## Self-Critique\n- ok\n' >"$W/2026-11-18-infra-$1.md"; }
 moved() { [ -f "$FH/.claude/docs/infra/tasks/20261118/$1/2026-11-18-$1-unified.md" ] && echo yes || echo no; }
 e_rows() {  # e_rows <slug> — 같은 slug 두 세션 · 접두 slug · step slug · 다른 slug · 대시 slug 행
@@ -429,7 +442,8 @@ esum() { grep -c "$1/2026-11-18-$1-unified" "$FH/.claude/docs/infra/tasks/202611
 e_rows qdone; oracle qdone "$ER" >"$TMP/e1-oracle"
 check "E1 비교 기준 = qdone 2행 제거" 2 "$(( $(wc -l <"$ER") - $(wc -l <"$TMP/e1-oracle") ))"
 done_doc qdone; e1_t0=$EPOCHREALTIME; run_lifecycle "$LIFECYCLE" "$W/2026-11-18-infra-qdone.md"
-e1_sec=$(( (10#${EPOCHREALTIME/[.,]/} - 10#${e1_t0/[.,]/}) / 1000000 + 1 ))   # 경합 없는 1회 소요(올림) — E2 상한의 기준
+e1_sec=$(( (10#${EPOCHREALTIME/[.,]/} - 10#${e1_t0/[.,]/}) / 1000000 + 1 ))   # 경합 없는 1회 소요(올림)
+e_cap=$((e1_sec * 4 + 60))   # E2·F3 상한 = E1 1회 소요의 4배 + 60초 — 호출부 대기 예산이 없으면 이 상한에 잘린다(124)
 check "E1 문서 이동" yes "$(moved qdone)"
 check "E1 REGISTRY 행 정리 = 구판 결과와 동일" yes "$(cmp -s "$ER" "$TMP/e1-oracle" && echo yes || echo no)"
 tl=("$ER".tmp*); [ -e "${tl[0]-}" ] || tl=()
@@ -439,13 +453,16 @@ check "E1 history 기록" 1 "$(ehist qdone)"
 # E2 살아 있는 lock 소유자가 있으면 쓰지 않는다 — 짧은 대기 예산 안에서 포기하고 "행 정리 못 함"을 남긴 채 나머지를 끝낸다 (타이밍 무관).
 #   env 재시도 상한을 크게 줘도 호출부 예산이 우선한다 — 일괄 이동(/taskflow:done)이 파일마다 hook timeout 을 다 쓰지 않게.
 #   lock 없이 쓰는 구현이면 REGISTRY 가 바뀌고, 호출부 예산이 없으면 넉넉한 상한 timeout 에 잘려(124) 결정적으로 실패한다.
-#   상한 = E1 1회 소요의 4배 + 60초 (대기가 TTL 회수로 끝나지 않게 TTL 을 늘린다).
+#   상한 = e_cap (대기가 TTL 회수로 끝나지 않게 TTL 을 늘린다). 예산 값은 대기 횟수로 고정한다 — F3 이 이 횟수와 같은지 본다.
 sleep 600 >/dev/null 2>&1 & e_live=$!
 e_rows qwait; oracle qwait "$ER" >"$TMP/e2-oracle"; cp -- "$ER" "$TMP/e2-before"
 mkdir "$EL"; e_tok="$e_live.$EPOCHSECONDS.1"; : >"$EL/o.$e_tok"
 done_doc qwait
-run_lifecycle "$LIFECYCLE" "$W/2026-11-18-infra-qwait.md" REGISTRY_LOCK_RETRIES=100000 REGISTRY_LOCK_TTL_MIN=60 timeout $((e1_sec * 4 + 60)); e2_rc=$?
+tally_on "$TMP/e2-sleeps"
+run_lifecycle "$LIFECYCLE" "$W/2026-11-18-infra-qwait.md" REGISTRY_LOCK_RETRIES=100000 REGISTRY_LOCK_TTL_MIN=60 timeout "$e_cap"; e2_rc=$?
+tally_off e2_sleeps
 check "E2 소유자 생존 중 → 대기 예산 안에서 포기 · 이동 · history · summary (종료 코드 0)" "0 yes 1 1" "$e2_rc $(moved qwait) $(ehist qwait) $(esum qwait)"
+check "E2 대기 = 호출부 예산 시도 4회(sleep 3회) — env 의 10만 회가 아니라" 3 "$e2_sleeps"
 check "E2 소유자 생존 중 → REGISTRY 그대로 (lock 없이 쓰지 않음)" yes "$(cmp -s "$ER" "$TMP/e2-before" && echo yes || echo no)"
 check "E2 '행 정리 못 함' 기록" 1 "$(grep -c "행 정리 못 함 (lock 대기 초과) — 'qwait' 행 잔존" "$TMP/e-err.txt")"
 _registry_lock_drop "$EL" "$e_tok"   # 소유자 해제 (운영 해제와 같은 경로)
@@ -521,6 +538,56 @@ e5c_calls() {  # e5c_calls <작업명> → 그 작업명으로 정리할 때 부
   echo "$n"
 }
 check "E5c 세션 폴더 밖 키(. · .. · ../out)는 rm·rmdir 0 · 정상 키(ok)는 2" "0 0 0 2" "$(e5c_calls .) $(e5c_calls ..) $(e5c_calls ../out) $(e5c_calls ok)"
+
+# ═══ F. release_session 대기 상한 ═══════════════════════════════════
+# lib 함수는 이 셸에서 직접 부른다(격리 lock·REGISTRY 경로). session_lock_* 는 이 구간 세션 폴더($F_SESS — F3 의 lifecycle 과 같은 폴더)를 호출 앞에 준다.
+REGISTRY_PATH="$TMP/f-REGISTRY.md"; REGISTRY_LOCK="$TMP/f-lock.d"; F_SESS="$TMP/f-sessions"
+f_rows() {  # 본 세션(aaaaaaaa) active 2 · 본 세션 paused 1 · 남의 세션 active 1
+  local r s i st
+  { printf '| slug | product | session_id | started | last_update | status | cwd | working_file |\n'
+    printf '|------|---------|-----------|---------|-------------|--------|-----|-------------|\n'
+    for r in "fa aaaaaaaa active" "fb aaaaaaaa active" "fc aaaaaaaa paused" "fd bbbbbbbb active"; do
+      read -r s i st <<<"$r"
+      printf '| %s | infra | %s | 2026-11-18 00:00 | 2026-11-18 00:00 | %s | C:/Works/infra | x.md |\n' "$s" "$i" "$st"
+    done; } >"$REGISTRY_PATH"
+}
+f_st() { awk -F"$REGISTRY_FS" '/^\|/ && $2 ~ /^f[a-d]$/ { printf "%s%s=%s", sep, $2, $7; sep = " " }' "$REGISTRY_PATH"; }   # "fa=상태 fb=… fc=… fd=…"
+
+# F1 경합 없음 — 본 세션 active 2행만 paused · 이미 paused 인 행·남의 세션 행 그대로 · 본 세션 lock 만 삭제 · rc 0
+f_rows
+for f_s in "fa aaaaaaaa" "fb aaaaaaaa" "fd bbbbbbbb"; do SESSIONS_DIR="$F_SESS" session_lock_create "${f_s% *}" "${f_s#* }"; done
+f1_out=$(SESSIONS_DIR="$F_SESS" registry_release_session aaaaaaaa paused); f1_rc=$?
+check "F1 경합 없음 — 본 세션 active 행만 paused · rc 0" "fa=paused fb=paused fc=paused fd=active 0" "$(f_st) $f1_rc"
+check "F1 결과 줄 = 2건 → paused" yes "$([[ $f1_out == *"entry 2건 → paused" ]] && echo yes || echo no)"
+check "F1 session lock — 본 세션 행만 삭제" "no no yes" "$(exists "$F_SESS/fa") $(exists "$F_SESS/fb") $(exists "$F_SESS/fd/bbbbbbbb.lock")"
+
+# F2 남이 lock 을 쥔 동안 — 첫 행 대기 초과(시도 4회 = sleep 3회) 뒤 남은 행은 시도하지 않는다 · rc 1 · 실패 건수 보고 · REGISTRY 그대로.
+#   행마다 기다리면 sleep 6회, 못 바꾼 행까지 세면 rc 0 · "2건 → paused" 로 실패한다.
+f_rows; cp -- "$REGISTRY_PATH" "$TMP/f2-before"
+sleep 600 >/dev/null 2>&1 & f_live=$!
+mkdir "$REGISTRY_LOCK"; f_tok="$f_live.$EPOCHSECONDS.1"; : >"$REGISTRY_LOCK/o.$f_tok"
+tally_on "$TMP/f2-sleeps"
+SESSIONS_DIR="$F_SESS" REGISTRY_LOCK_RETRIES=4 REGISTRY_LOCK_SLEEP=0.05 registry_release_session aaaaaaaa paused >"$TMP/f2-out"; f2_rc=$?
+tally_off f2_sleeps
+check "F2 생존 소유자 — 대기 예산 1회분(sleep 3회)만 쓰고 rc 1" "1 3" "$f2_rc $f2_sleeps"
+check "F2 결과 줄 = 0건 바뀜 · 2건 그대로" yes "$(grep -q 'entry 0건 → paused · 2건 lock 대기 초과' "$TMP/f2-out" && echo yes || echo no)"
+check "F2 REGISTRY 그대로" yes "$(cmp -s "$REGISTRY_PATH" "$TMP/f2-before" && echo yes || echo no)"
+
+# F3 /taskflow:done 끝의 release — 남이 lock 을 쥔 동안에도 hook 안에서 끝난다 (env 재시도 상한을 크게 줘도 호출부 예산이 우선).
+#   격리 HOME(이동할 문서 없음) · DISPATCH lock 격리. 호출부 예산이 없으면 상한(e_cap) timeout 에 잘려(124) 실패한다.
+#   예산 값은 대기 횟수로 본다 — 행 정리(E2)와 다른 예산(예: 50회)은 e_cap 안에 끝나도 hook timeout(10초)을 넘으므로 여기서 잡는다.
+f_rows; cp -- "$REGISTRY_PATH" "$TMP/f3-before"
+mkdir -p "$TMP/f-home/.claude/docs/working/20261118" "$TMP/f-home/.claude/logs"
+tally_on "$TMP/f3-sleeps"
+printf '{"session_id":"%s","cwd":"C:/Works/infra","hook_event_name":"UserPromptSubmit","prompt":"/taskflow:done"}' "$A_SID" |
+  env HOME="$TMP/f-home" REGISTRY_PATH="$REGISTRY_PATH" REGISTRY_LOCK="$REGISTRY_LOCK" SESSIONS_DIR="$F_SESS" DISPATCH_LOCK="$TMP/f-dlock.d" \
+    REGISTRY_LOCK_RETRIES=100000 REGISTRY_LOCK_TTL_MIN=60 timeout "$e_cap" bash "$LIFECYCLE" >/dev/null 2>"$TMP/f3-err"; f3_rc=$?
+tally_off f3_sleeps
+check "F3 /taskflow:done — 생존 소유자에도 상한 안에 끝남 (rc 0)" 0 "$f3_rc"
+check "F3 대기 = 행 정리(E2)와 같은 호출부 예산 (첫 행 대기 초과 뒤 남은 행은 시도 안 함)" "$e2_sleeps" "$f3_sleeps"
+check "F3 실패 건수 보고 · REGISTRY 그대로" "yes yes" "$(grep -q '2건 lock 대기 초과' "$TMP/f3-err" && echo yes || echo no) $(cmp -s "$REGISTRY_PATH" "$TMP/f3-before" && echo yes || echo no)"
+_registry_lock_drop "$REGISTRY_LOCK" "$f_tok"
+kill "$f_live" 2>/dev/null; wait "$f_live" 2>/dev/null
 
 # ═══════════════════════════════════════════════════════════════════
 printf '\n────────────────────────────────────────\n'
