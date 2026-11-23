@@ -27,6 +27,8 @@
 #      읽는 cat 하나 · 서브셸 1) · 완료 이동(.bak 충돌·step·작업분석 전파 포함 — 문자열 가공 명령(basename·dirname·tr·date·sed·head) 0 ·
 #      product 폴더 수와 무관) · 진행 중 문서 Edit · Self-Critique 헤딩 오류 · 잔여 미체크 이동 차단 · 자연어 done · /taskflow:done.
 #      (외부 명령 수를 고정하는 이유 = working-lifecycle.sh 머리 주석)
+#   H. working-release.sh(Stop) 세션 해제 — 본 세션 active 행만 paused · 그 행들의 session lock 삭제 · 출력 없음 · 남이 lock 을 쥐어도
+#      행 정리(E2)와 같은 호출부 예산만 기다리고 끝남(env 재시도 상한과 무관) · 그때 못 바꾼 행의 session lock 은 남김.
 
 set -u
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -700,6 +702,40 @@ check "G7 자연어 done — 외부 명령·서브셸 = 기준" "cat:1 grep:5 1"
 #   dispatch_tag_sanitize)
 g_prompt "/taskflow:done" | g_trace "$TMP/g8.trace"; g_count "$TMP/g8.trace"
 check "G8 /taskflow:done — G6 문서 이동 · 외부 명령·서브셸 = 기준" "yes cat:2 grep:7 mkdir:5 sort:1 mv:2 python3:1 awk:4 rm:1 dirname:3 date:1 rmdir:2 tr:1 18" "$(exists "$GT/20261118/gres/2026-11-18-gres-unified.md") $G_LIST $G_S"
+
+# ═══ H. working-release.sh(Stop) 세션 해제 ═══════════════════════════
+# Stop hook 은 세션 해제를 lib registry_release_session 에 맡긴다 — 함수의 의미는 F 가 고정하고, 여기서는 hook 이 같은 결과를 내는지와
+#   행 정리(E2)와 같은 호출부 예산을 쓰는지를 본다. 자식 bash 로 부른다 — 격리 HOME·REGISTRY·lock·세션 폴더·DISPATCH lock, 행은 F 의 4행 그대로.
+RELEASE="$(cd "$TESTS_DIR/../../custom-plugin/taskflow/hooks" && pwd)/working-release.sh"
+REGISTRY_PATH="$TMP/h-REGISTRY.md"; REGISTRY_LOCK="$TMP/h-lock.d"; H_SESS="$TMP/h-sessions"
+mkdir -p "$TMP/h-home/.claude/logs"
+h_run() {  # h_run [추가 env...] [timeout <초>] — 본 세션 Stop 입력으로 hook 1회 (stdout → h-out · stderr → h-err). env 는 대입 뒤 첫 단어부터 명령
+  printf '{"session_id":"%s","hook_event_name":"Stop","stop_hook_active":false}' "$A_SID" |
+    env HOME="$TMP/h-home" REGISTRY_PATH="$REGISTRY_PATH" REGISTRY_LOCK="$REGISTRY_LOCK" SESSIONS_DIR="$H_SESS" DISPATCH_LOCK="$TMP/h-dlock.d" \
+      "$@" bash "$RELEASE" >"$TMP/h-out" 2>"$TMP/h-err"
+}
+
+# H1 경합 없음 — 본 세션 active 2행만 paused · 이미 paused 인 행·남의 세션 행 그대로 · 본 세션 lock 만 삭제 · rc 0 · 출력 없음
+f_rows; f_locks "$H_SESS"
+h_run; h1_rc=$?
+check "H1 Stop — 본 세션 active 행만 paused · rc 0" "fa=paused fb=paused fc=paused fd=active 0" "$(f_st) $h1_rc"
+check "H1 session lock — 본 세션 행만 삭제" "no no yes" "$(exists "$H_SESS/fa") $(exists "$H_SESS/fb") $(exists "$H_SESS/fd/bbbbbbbb.lock")"
+check "H1 출력 없음 (stdout · stderr)" "" "$(cat -- "$TMP/h-out" "$TMP/h-err")"
+
+# H2 남이 lock 을 쥔 동안 — 행 정리(E2)와 같은 호출부 예산만 기다리고 남은 행은 시도하지 않은 채 끝난다(rc 0) · REGISTRY 그대로 · 못 바꾼 행의 session lock 유지(F2).
+#   env 재시도 상한을 크게 줘도 호출부 예산이 우선한다. 행마다 env 상한을 기다리는 구현·예산 없는 구현은 상한(e_cap) timeout 에 잘리고(124),
+#   다른 예산 값은 대기 횟수가 E2 와 달라 red 다 — hook timeout(5초)을 시간으로 재면 부하에 흔들려 횟수로 본다(F3 와 같은 이유).
+f_rows; f_locks "$H_SESS"; cp -- "$REGISTRY_PATH" "$TMP/h2-before"
+sleep 600 >/dev/null 2>&1 & h_live=$!
+mkdir "$REGISTRY_LOCK"; h_tok="$h_live.$EPOCHSECONDS.1"; : >"$REGISTRY_LOCK/o.$h_tok"
+tally_on "$TMP/h2-sleeps"
+h_run REGISTRY_LOCK_RETRIES=100000 REGISTRY_LOCK_TTL_MIN=60 timeout "$e_cap"; h2_rc=$?
+tally_off h2_sleeps
+check "H2 Stop — 생존 소유자에도 상한 안에 끝남 (rc 0)" 0 "$h2_rc"
+check "H2 대기 = 행 정리(E2)와 같은 호출부 예산 (첫 행 대기 초과 뒤 남은 행은 시도 안 함)" "$e2_sleeps" "$h2_sleeps"
+check "H2 REGISTRY 그대로 · 못 바꾼 행의 session lock 유지" "yes yes yes" "$(cmp -s "$REGISTRY_PATH" "$TMP/h2-before" && echo yes || echo no) $(exists "$H_SESS/fa/aaaaaaaa.lock") $(exists "$H_SESS/fb/aaaaaaaa.lock")"
+_registry_lock_drop "$REGISTRY_LOCK" "$h_tok"
+kill "$h_live" 2>/dev/null; wait "$h_live" 2>/dev/null
 
 # ═══════════════════════════════════════════════════════════════════
 printf '\n────────────────────────────────────────\n'

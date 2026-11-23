@@ -8,11 +8,12 @@ source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "working-release" "
 # working-release.sh — Stop hook 진입 시 본인 세션 active entry 를 status=paused 로 변경 + lock 정리
 #
 # SSOT: ~/.claude/docs/claude-harness/tasks/20260515/active-task-registry/2026-05-15-active-task-registry-unified.md
-# 트리거: 세션 종료 시 (Claude Code Stop event)
+# 트리거: 응답이 끝날 때마다 (Claude Code Stop event — 세션당 여러 번, 마지막 회가 세션 끝)
 #
 # 동작:
 #   1. REGISTRY 의 본 세션 entry (status=active) 전체 → status=paused
-#   2. state/sessions/*/{본 sid}.lock 전체 제거 (slug 폴더 비면 rmdir)
+#   2. 바꾼 entry 의 session lock(state/sessions/{slug}/{본 sid}.lock) 제거 (slug 폴더 비면 rmdir)
+#   (1·2 = lib registry_release_session 한 번)
 #
 # Done 자동 이동은 working-lifecycle.sh 가 별도 처리 — 본 hook 은 lifecycle 보조.
 
@@ -29,23 +30,16 @@ SESSION_ID=""
 
 SID8="${SESSION_ID:0:8}"
 
-# REGISTRY 에서 본 세션 active entry 전부 → paused
-ACTIVE_SLUGS=$(awk -v sid="$SID8" -F"$REGISTRY_FS" '
-  /^\|/ && $2 != "slug" && $2 !~ /^-+$/ && $4 == sid && $7 == "active" { print $2 }
-' "$REGISTRY_PATH" 2>/dev/null)
-
-if [ -n "$ACTIVE_SLUGS" ]; then
-  while IFS= read -r slug; do
-    [ -z "$slug" ] && continue
-    registry_update "$slug" "$SID8" "paused" 2>/dev/null
-    session_lock_remove "$slug" "$SID8" 2>/dev/null
-  done <<<"$ACTIVE_SLUGS"
-fi
+# 위 1·2. 결과 줄·rc 는 버리고 출력 없이 끝낸다 (못 바꾼 행이 어떻게 남는지는 lib registry_release_session 주석).
+#   lock 대기 예산 = 시도 4회 — working-lifecycle.sh WL_LOCK_RETRIES 와 같은 값·근거(바꾸면 둘을 함께 — 테스트 H2 가 E2 와 같은지 본다).
+#   호출 앞 대입이라 env REGISTRY_LOCK_RETRIES 보다 우선한다. 기본 50회면 한 번만 기다려도 sleep 4.9초 + 시도마다 fork 라 Stop hook
+#   timeout(5초)을 넘는다.
+REGISTRY_LOCK_RETRIES=4 registry_release_session "$SID8" paused >/dev/null 2>&1
 
 # DISPATCH 본 세션 claim 태그 release — orphan claim 원천 차단
 #  REGISTRY/session-lock 만 정리하고 DISPATCH claim 을 남기면 세션 종료 후 orphan claim/lock 이
 #  남아 다중 세션 race 의 원인이 된다. dispatch_release_session
-#  으로 본 sid claim 태그를 available 복귀 + dispatch lock 정리. ACTIVE_SLUGS 유무와 무관하게 실행.
+#  으로 본 sid claim 태그를 available 복귀 + dispatch lock 정리. REGISTRY 해제 결과와 무관하게 실행.
 source "$(dirname "${BASH_SOURCE[0]}")/lib/dispatch-utils.sh" 2>/dev/null \
   && dispatch_release_session "$SID8" >/dev/null 2>&1
 
