@@ -382,8 +382,9 @@ registry_claim() {
   return 0
 }
 
+# rc 0 = 고친 표를 게시함 · 1 = lock 획득 실패 · 2 = 쓰기(awk·게시 mv) 실패 — 1·2 는 REGISTRY 그대로다.
 registry_update() {
-  local slug sid status now tmp
+  local slug sid status now tmp rc=0
   registry_sanitize_into slug "$1"
   registry_sanitize_into sid "$2"
   status="${3:-active}"
@@ -401,11 +402,11 @@ registry_update() {
       next
     }
     { print }
-  ' "$REGISTRY_PATH" >"$tmp" && mv "$tmp" "$REGISTRY_PATH"
+  ' "$REGISTRY_PATH" >"$tmp" && mv "$tmp" "$REGISTRY_PATH" || rc=2
   _registry_tmp_drop "$tmp"
 
   registry_lock_release
-  return 0
+  return "$rc"
 }
 
 registry_mark_stale() {
@@ -465,11 +466,10 @@ session_lock_list_stale() {
   find "$SESSIONS_DIR" -name '*.lock' -type f -mmin "+$stale_minutes" 2>/dev/null
 }
 
-# 본 세션 sid 의 모든 active entry 를 status(기본 paused) 로 변경 + session lock 제거.
-# working-release.sh(Stop) 인라인 로직의 함수화 — save now·/taskflow:save 경로
-# 에서도 본 세션 점유 entry/lock 을 일괄 release 하기 위한 재사용 진입점.
+# 본 세션 sid 의 모든 active entry 를 status(기본 paused) 로 변경 + 바꾼 entry 의 session lock 제거.
+# 세션 일괄 해제의 단일 구현 — hook·커맨드가 본 세션 점유 entry/lock 을 일괄 release 할 때 부르는 진입점.
 # 각 registry_update 가 자체 lock acquire/release (slug 추출은 lock 밖). stdout = 결과 1줄.
-# rc 1 = sid 가 비었거나, lock 대기 초과로 못 바꾼 행이 있음 (그 행은 active 로 남고 Stop hook 이 다시 paused 로 바꾼다).
+# rc 1 = sid 가 비었거나, lock 대기 초과·쓰기 실패로 못 바꾼 행이 있음 (그 행은 active · session lock 그대로 — 다음 호출이 다시 시도한다).
 registry_release_session() {
   local sid status slugs slug released=0 failed=0
   registry_sanitize_into sid "$1"
@@ -489,21 +489,23 @@ registry_release_session() {
     return 0
   fi
 
-  # registry_update 의 실패 = lock 획득 실패뿐이다. 첫 실패 뒤 남은 행은 시도하지 않는다 — 같은 보유자가 쥐고 있는데
-  #   행마다 대기 예산을 다시 쓰면 전체 대기가 행 수에 비례해 hook timeout 을 넘는다 (대기 = 호출 1회 예산).
-  #   session lock 은 결과와 무관하게 행마다 지운다.
+  # registry_update 의 실패 = lock 획득 실패(rc 1) 또는 쓰기 실패(rc 2). 어느 쪽이든 첫 실패 뒤 남은 행은 시도하지 않는다 —
+  #   lock 은 같은 보유자가 쥐고 있어 행마다 대기 예산을 다시 쓰면 전체 대기가 행 수에 비례해 hook timeout 을 넘고
+  #   (대기 = 호출 1회 예산), 쓰기 실패는 원인을 모르니 같은 규칙으로 멈춘다.
+  #   session lock 은 바꾼 행만 지운다 — 못 바꾼 행은 active 로 남는데 lock 까지 지우면, 세션이 그대로 끝났을 때
+  #   lock 파일로 행을 찾는 SessionStart stale-cleanup(24시간 뒤)이 그 행을 stale 로 돌리지 못한다 (다른 세션 claim 이 계속 TAKEN).
   while IFS= read -r slug; do
     [ -n "$slug" ] || continue
     if [ "$failed" -eq 0 ] && registry_update "$slug" "$sid" "$status" 2>/dev/null; then
       released=$((released + 1))
+      session_lock_remove "$slug" "$sid" 2>/dev/null
     else
       failed=$((failed + 1))
     fi
-    session_lock_remove "$slug" "$sid" 2>/dev/null
   done <<< "$slugs"
 
   if [ "$failed" -gt 0 ]; then
-    echo "[registry-utils] release_session: 본 세션($sid) entry ${released}건 → $status · ${failed}건 lock 대기 초과로 그대로(active)"
+    echo "[registry-utils] release_session: 본 세션($sid) entry ${released}건 → $status · ${failed}건 lock 대기 초과·쓰기 실패로 그대로(active)"
     return 1
   fi
   echo "[registry-utils] release_session: 본 세션($sid) entry ${released}건 → $status"

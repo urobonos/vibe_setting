@@ -22,7 +22,7 @@
 #      (빈 키·`.`·`..`·`/`) 세션 폴더 자체나 그 밖은 건드리지 않음.
 #   F. registry_release_session(/taskflow:done 끝 — 본 세션 active 행 일괄 paused) — 본 세션 active 행만 바꿈 · 남이 lock 을 쥐면 첫 행
 #      대기 초과 뒤 남은 행은 시도하지 않음(대기 = 호출 1회 예산, 행 수에 비례하지 않음) · 바뀐 행만 집계하고 실패 건수 보고(rc 1) ·
-#      lifecycle 은 env 재시도 상한과 무관하게 호출부 예산으로 hook 안에서 끝남.
+#      못 바꾼 행(lock 대기 초과 · 쓰기 실패)의 session lock 은 남김 · lifecycle 은 env 재시도 상한과 무관하게 호출부 예산으로 hook 안에서 끝남.
 #   G. working-lifecycle 외부 명령 수 — 경로마다 외부 명령 목록·서브셸 수가 실측 기준값 그대로인가: 일반 파일 Edit·일반 프롬프트(stdin 을
 #      읽는 cat 하나 · 서브셸 1) · 완료 이동(.bak 충돌·step·작업분석 전파 포함 — 문자열 가공 명령(basename·dirname·tr·date·sed·head) 0 ·
 #      product 폴더 수와 무관) · 진행 중 문서 Edit · Self-Critique 헤딩 오류 · 잔여 미체크 이동 차단 · 자연어 done · /taskflow:done.
@@ -361,8 +361,8 @@ tl=("$REGISTRY_PATH".tmp.*); [ -e "${tl[0]-}" ] || tl=()
 check "D12 내 임시 파일 잔존 0" "$ot_tmp " "$(printf '%s ' "${tl[@]}")"
 # 게시(mv) 실패 — REGISTRY 는 그대로, 내 임시 파일은 남기지 않는다 (소유자별 이름이라 남기면 쌓인다)
 cp -- "$REGISTRY_PATH" "$TMP/d12-before"
-( mv() { return 1; }; registry_update keep-1 k1sid active ) 2>/dev/null
-check "D12 게시 실패 → REGISTRY 그대로" yes "$(cmp -s "$REGISTRY_PATH" "$TMP/d12-before" && echo yes || echo no)"
+( mv() { return 1; }; registry_update keep-1 k1sid active ) 2>/dev/null; d12_rc=$?
+check "D12 게시 실패 → REGISTRY 그대로 · rc 2 (호출부가 못 바꾼 것을 안다)" "yes 2" "$(cmp -s "$REGISTRY_PATH" "$TMP/d12-before" && echo yes || echo no) $d12_rc"
 tl=("$REGISTRY_PATH".tmp.*); [ -e "${tl[0]-}" ] || tl=()
 check "D12 게시 실패 → 내 임시 파일 정리 · lock 해제" "$ot_tmp |yes" "$(printf '%s ' "${tl[@]}")|$(gone)"
 rm -- "$REGISTRY_PATH.tmp" "$ot_tmp"
@@ -556,10 +556,13 @@ f_rows() {  # 본 세션(aaaaaaaa) active 2 · 본 세션 paused 1 · 남의 세
     done; } >"$REGISTRY_PATH"
 }
 f_st() { awk -F"$REGISTRY_FS" '/^\|/ && $2 ~ /^f[a-d]$/ { printf "%s%s=%s", sep, $2, $7; sep = " " }' "$REGISTRY_PATH"; }   # "fa=상태 fb=… fc=… fd=…"
+f_locks() {  # f_locks <세션 폴더> — 본 세션 fa·fb 와 남의 세션 fd 의 session lock
+  local s
+  for s in "fa aaaaaaaa" "fb aaaaaaaa" "fd bbbbbbbb"; do SESSIONS_DIR="$1" session_lock_create "${s% *}" "${s#* }"; done
+}
 
 # F1 경합 없음 — 본 세션 active 2행만 paused · 이미 paused 인 행·남의 세션 행 그대로 · 본 세션 lock 만 삭제 · rc 0
-f_rows
-for f_s in "fa aaaaaaaa" "fb aaaaaaaa" "fd bbbbbbbb"; do SESSIONS_DIR="$F_SESS" session_lock_create "${f_s% *}" "${f_s#* }"; done
+f_rows; f_locks "$F_SESS"
 f1_out=$(SESSIONS_DIR="$F_SESS" registry_release_session aaaaaaaa paused); f1_rc=$?
 check "F1 경합 없음 — 본 세션 active 행만 paused · rc 0" "fa=paused fb=paused fc=paused fd=active 0" "$(f_st) $f1_rc"
 check "F1 결과 줄 = 2건 → paused" yes "$([[ $f1_out == *"entry 2건 → paused" ]] && echo yes || echo no)"
@@ -567,7 +570,8 @@ check "F1 session lock — 본 세션 행만 삭제" "no no yes" "$(exists "$F_S
 
 # F2 남이 lock 을 쥔 동안 — 첫 행 대기 초과(시도 4회 = sleep 3회) 뒤 남은 행은 시도하지 않는다 · rc 1 · 실패 건수 보고 · REGISTRY 그대로.
 #   행마다 기다리면 sleep 6회, 못 바꾼 행까지 세면 rc 0 · "2건 → paused" 로 실패한다.
-f_rows; cp -- "$REGISTRY_PATH" "$TMP/f2-before"
+#   못 바꾼 행(active)의 session lock 은 남긴다 — 지우면 세션이 그대로 끝났을 때 lock 으로 행을 찾는 SessionStart stale-cleanup 이 그 행을 못 찾는다.
+f_rows; f_locks "$F_SESS"; cp -- "$REGISTRY_PATH" "$TMP/f2-before"
 sleep 600 >/dev/null 2>&1 & f_live=$!
 mkdir "$REGISTRY_LOCK"; f_tok="$f_live.$EPOCHSECONDS.1"; : >"$REGISTRY_LOCK/o.$f_tok"
 tally_on "$TMP/f2-sleeps"
@@ -575,7 +579,7 @@ SESSIONS_DIR="$F_SESS" REGISTRY_LOCK_RETRIES=4 REGISTRY_LOCK_SLEEP=0.05 registry
 tally_off f2_sleeps
 check "F2 생존 소유자 — 대기 예산 1회분(sleep 3회)만 쓰고 rc 1" "1 3" "$f2_rc $f2_sleeps"
 check "F2 결과 줄 = 0건 바뀜 · 2건 그대로" yes "$(grep -q 'entry 0건 → paused · 2건 lock 대기 초과' "$TMP/f2-out" && echo yes || echo no)"
-check "F2 REGISTRY 그대로" yes "$(cmp -s "$REGISTRY_PATH" "$TMP/f2-before" && echo yes || echo no)"
+check "F2 REGISTRY 그대로 · 못 바꾼 행의 session lock 유지" "yes yes yes" "$(cmp -s "$REGISTRY_PATH" "$TMP/f2-before" && echo yes || echo no) $(exists "$F_SESS/fa/aaaaaaaa.lock") $(exists "$F_SESS/fb/aaaaaaaa.lock")"
 
 # F3 /taskflow:done 끝의 release — 남이 lock 을 쥔 동안에도 hook 안에서 끝난다 (env 재시도 상한을 크게 줘도 호출부 예산이 우선).
 #   격리 HOME(이동할 문서 없음) · DISPATCH lock 격리. 호출부 예산이 없으면 상한(e_cap) timeout 에 잘려(124) 실패한다.
@@ -592,6 +596,16 @@ check "F3 대기 = 행 정리(E2)와 같은 호출부 예산 (첫 행 대기 초
 check "F3 실패 건수 보고 · REGISTRY 그대로" "yes yes" "$(grep -q '2건 lock 대기 초과' "$TMP/f3-err" && echo yes || echo no) $(cmp -s "$REGISTRY_PATH" "$TMP/f3-before" && echo yes || echo no)"
 _registry_lock_drop "$REGISTRY_LOCK" "$f_tok"
 kill "$f_live" 2>/dev/null; wait "$f_live" 2>/dev/null
+
+# F4 일부만 바뀜 — 둘째 행의 쓰기(게시 mv)만 실패. lock 은 얻었지만 REGISTRY 를 못 바꾼 행도 못 바꾼 행이다: 집계에서 빠지고 rc 1.
+#   session lock 은 행 단위다 — 바꾼 행(fa)만 지우고 못 바꾼 행(fb)은 남긴다.
+#   registry_update 가 쓰기 실패를 rc 로 알리지 않으면 "2건 → paused" · rc 0 으로 세고 fb 의 lock 까지 지운다.
+f_rows; f_locks "$F_SESS"
+f4_out=$(f4_n=0; mv() { f4_n=$((f4_n + 1)); [ "$f4_n" -ne 2 ] && command mv "$@"; }
+         SESSIONS_DIR="$F_SESS" registry_release_session aaaaaaaa paused 2>/dev/null); f4_rc=$?
+check "F4 둘째 행 쓰기 실패 — 바꾼 행만 집계(rc 1 · 1건 바뀜 · 1건 그대로) · 상태" "1 yes fa=paused fb=active fc=paused fd=active" \
+  "$f4_rc $([[ $f4_out == *'entry 1건 → paused · 1건 '* ]] && echo yes || echo no) $(f_st)"
+check "F4 session lock — 바꾼 행만 삭제 · 못 바꾼 행·남의 세션 행 유지" "no yes yes" "$(exists "$F_SESS/fa") $(exists "$F_SESS/fb/aaaaaaaa.lock") $(exists "$F_SESS/fd/bbbbbbbb.lock")"
 
 # ═══ G. working-lifecycle 외부 명령 수 ═══════════════════════════════
 # lifecycle 1회를 xtrace(BASH_XTRACEFD · PS4 에 BASHPID)로 받아 명령 단어가 외부 파일(type -t = file)인 줄을 세고, 서브셸 = 트레이스에 나온 BASHPID 수 − 1.
