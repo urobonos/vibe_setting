@@ -36,7 +36,7 @@ if '--next' in sys.argv:
     print('ISS-%d' % (max([int(re.search(r'ISS-(\d+)', f).group(1)) for f in files] or [0]) + 1)); sys.exit(0)
 if '--check' in sys.argv:
     sys.exit(0 if os.path.exists(p) and open(p, encoding='utf-8').read() == out else 1)
-open(p, 'w', encoding='utf-8', newline='\n').write(out); print('[OK] %d건' % len(files))
+open(p, 'w', encoding='utf-8', newline=os.environ.get('FAKE_NL', '\n')).write(out); print('[OK] %d건' % len(files))
 PY
 ( cd "$R" && python docs/wbs/tools/iss-list.py >/dev/null ) && git -C "$R" add -A && git -C "$R" commit -qm init
 # develop 밖 커밋(조상 아님) — SHA 인용 거부용
@@ -98,13 +98,16 @@ case "$FAKE_ACT" in
   fm_mismatch) printf -- '---\r\n이슈: ISS-99\r\n---\r\n' > "docs/wbs/issue/pending/2026-11-24-ISS-$RV-f.md"
             printf 'ISS-%s\tMember\r\nISS-99\tMember\r\n' "$RV" >> docs/wbs/tools/iss-domain-map.tsv; res 완료 "docs(wbs): ISS-$RV 등재" ;;
   m_req)    rec 측정; echo chain > "$MD/chain.log"; pub "\`req1-a.txt\` → app/x.php md5 $REF_MD5"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_reqnomd5) rec 측정; echo chain > "$MD/chain.log"; pub "\`req1-a.txt\` → app/x.php"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_reqmiss) rec 측정; echo chain > "$MD/chain.log"; pub "\`req1-zz.txt\` → app/x.php"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_md5two) rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef · LF $REF_MD5"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_md5three) rec 측정; echo chain > "$MD/chain.log"
             pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef $REF_MD5 fedcba9876543210fedcba9876543210"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_reffix) rec 측정; echo chain > "$MD/chain.log"; printf 'b\n' > "$RQ/ref/req1-a.txt"
             pub "근거 ref/req1-a.txt md5 $(md5sum "$RQ/ref/req1-a.txt" | cut -c1-32)"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
-  m_sleep)  pub "담당 abc@example.com"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
+  m_sleep)  rec 측정; pub "담당 abc@example.com"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
+  m_sleepok) pub "정상 본문"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
+  m_bs)     rec 측정; echo chain > "$MD/chain.log"; pub 'C:\\x\\request\\ref\\req9-none.txt'; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_badmd5) rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_host)   rec 측정; echo chain > "$MD/chain.log"; pub "접속 10.1.2.3"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
 esac
@@ -286,12 +289,14 @@ rm -rf "$TMP/mroot/m1"; bash "$SUT" discard --yes > /dev/null 2>&1
 mreset; req m_mismatch "$MH"; check "측정불일치 → 6" 6 "$(T m_mismatch)"; check "측정불일치 커밋 없음" 0 "$(ahead)"; check "측정불일치 깨끗" 0 "$(dirty)"
 check "측정불일치 발행분 회수" yes "$(inw claude_iss1_nov24.txt)"
 mreset; req m_req "$MH"; check "ref/ 없는 사본 이름 인용(있음) → 0" 0 "$(T m_req)"; bash "$SUT" discard --yes > /dev/null 2>&1
+mreset; req m_reqnomd5 "$MH"; check "사본 이름만 · md5 없음 → 4" 4 "$(T m_reqnomd5)"; check "m_reqnomd5 사유" yes "$(has 'md5 1~2개' "$TMP/out-m_reqnomd5.txt")"
 mreset; req m_reqmiss "$MH"; check "ref/ 없는 사본 이름 인용(없음) → 4" 4 "$(T m_reqmiss)"
 check "m_reqmiss 사유" yes "$(has '근거 사본 없음: ref/req1-zz.txt' "$TMP/out-m_reqmiss.txt")"; check "m_reqmiss 격리" yes "$(inq claude_iss1_nov24.txt)"
+mreset; req m_bs "$MH"; check "백슬래시 경로 → 4" 4 "$(T m_bs)"; check "m_bs 사유" yes "$(has '백슬래시' "$TMP/out-m_bs.txt")"
 mreset; req m_md5two "$MH"; check "md5 2개 중 하나 맞음 → 0" 0 "$(T m_md5two)"; bash "$SUT" discard --yes > /dev/null 2>&1
 mreset; req m_md5three "$MH"; check "md5 3개 → 4" 4 "$(T m_md5three)"
 mreset; req m_reffix "$MH"; check "이미 있던 근거 사본 수정 → 4" 4 "$(T m_reffix)"
-check "m_reffix 사유" yes "$(has '이미 있던 근거 사본을 고쳤다' "$TMP/out-m_reffix.txt")"
+check "m_reffix 사유" yes "$(has '이미 있던 근거 사본을 고쳤다' "$TMP/out-m_reffix.txt")"; check "m_reffix 는 격리 문구 없음" no "$(has '격리:' "$TMP/out-m_reffix.txt")"
 check "고친 기존 사본은 그 자리(지우지 않음)" b "$(cat "$RQ/ref/req1-a.txt")"; check "m_reffix 요청서 회수" yes "$(inw claude_iss1_nov24.txt)"
 printf 'a\n' > "$RQ/ref/req1-a.txt"
 mreset; rm -f "$TMP/sleep.pid"; req m_sleep "$MH"
@@ -300,6 +305,10 @@ for i in $(seq 1 60); do [ -s "$TMP/sleep.pid" ] && break; sleep 0.5; done
 kill -TERM "$sp"; wait "$sp"; check "모델 실행 중 TERM → 143" 143 $?
 check "TERM 뒤 발행분 회수" yes "$(inw claude_iss1_nov24.txt)"
 sleep 1; check "TERM 뒤 모델 자식 없음" no "$(kill -0 "$(cat "$TMP/sleep.pid" 2>/dev/null)" 2>/dev/null && echo yes || echo no)"
+check "TERM 뒤 STATE" "signal 143" "$(cat "$(lastrun)/STATE")"
+mreset; : > "$TMP/sleep.pid"; req m_sleepok "$MH"; check "시간 상한 → 5" 5 "$(THINK_ONESHOT_TIMEOUT_MIN=0.1 FAKE_SLEEP_PID="$TMP/sleep.pid" T m_sleepok)"
+check "시간 상한 뒤 발행분 회수" yes "$(inw claude_iss1_nov24.txt)"
+sleep 1; check "시간 상한 뒤 MSYS 자손 없음(lib 트리 회수)" no "$(kill -0 "$(cat "$TMP/sleep.pid" 2>/dev/null)" 2>/dev/null && echo yes || echo no)"
 check "TERM 뒤 레인 잠금 해제" no "$([ -d "$TMP/state/.lock" ] && echo yes || echo no)"; check "TERM 뒤 깨끗" 0 "$(dirty)"
 req m_bad "MODE: measure\nMEASURE_DIR: $TMP/elsewhere"; check "MEASURE_DIR 범위 밖 → 1" 1 "$(T m_bad)"
 req p_doc "PUBLISH: claude_iss1_nov24.txt"; check "doc 모드 PUBLISH → 1" 1 "$(T p_doc)"
@@ -309,6 +318,15 @@ req record; T record >/dev/null; check "discard 전 1" 1 "$(ahead)"
 bash "$SUT" discard > /dev/null 2>&1; check "--yes 없으면 거부" 1 $?
 bash "$SUT" discard --yes > /dev/null 2>&1; check "discard exit" 0 $?
 check "discard 뒤 0" 0 "$(ahead)"; check "패치 보존" yes "$(ls "$(lastrun)/discarded/"*.patch >/dev/null 2>&1 && echo yes)"
+
+echo "== autocrlf + CRLF 로 쓰는 iss-list → settle 재생성 비교 (실 athena 와 같은 줄바꿈) =="
+git -C "$R" config core.autocrlf true; export FAKE_NL=$'\r\n'
+req regR "TARGETS: ISS-60\nNEW_ISS: 1"; check "CRLF 등재 → 0" 0 "$(T regR)"
+printf '# ISS-70\r\n' > "$R/docs/wbs/issue/pending/2026-11-24-ISS-70-c.md"; printf 'ISS-70\tCall\r\n' >> "$R/docs/wbs/tools/iss-domain-map.tsv"
+( cd "$R" && python docs/wbs/tools/iss-list.py >/dev/null ); git -C "$R" add -A; git -C "$R" commit -qm "다른 등재(CRLF)"
+bash "$SUT" settle > "$TMP/s-crlf.txt" 2>&1; rc=$?
+check "CRLF 재생성 settle → 0" 0 "$rc"; [ "$rc" = 0 ] || sed 's/^/      /' "$TMP/s-crlf.txt"
+unset FAKE_NL; git -C "$R" config core.autocrlf false
 
 git -C "$R" worktree remove --force "$W" 2>/dev/null; git -C "$R" worktree remove --force "$W-2" 2>/dev/null
 echo "== 결과: PASS $pass / FAIL $fail"

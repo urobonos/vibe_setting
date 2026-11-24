@@ -7,14 +7,23 @@
 # taskkill //T 를 건다 — 기동 직후에 읽은 winpid 는 래퍼가 exec 하기 전 값이라 트리 뿌리가 아니다.
 # 출력은 파이프가 아니라 파일로 받는다 — 트리 종료를 빠져나간 자손이 파이프를 쥐고 있으면 뒤의
 # sed 가 그 자손이 끝날 때까지 막혀 상한이 무의미해진다. taskkill 이 없으면 kill 로 폴백한다.
+# taskkill //T 트리에서 빠지는 MSYS 자손(실측: 백그라운드 sleep)이 있어, taskkill 전에 MSYS 자손 목록(/proc ppid)을
+# 떠 두고 끝난 뒤 남은 것을 KILL 한다. 호출부가 바깥 신호를 받으면 이 timeout 에 TERM 을 주면 같은 회수를 탄다.
 claude_with_timeout() {
   local min="$1" outf="$2"; shift 2
   /usr/bin/timeout --foreground --kill-after=60 "${min}m" bash -c '
     o="$1"; shift
+    tree() { # $1 의 MSYS 자손 — /proc ppid 표를 한 번 읽어(builtin read, fork 없음) 따라간다
+      local f x q="$1" out="" n; local -A ch=()
+      for f in /proc/[0-9]*/ppid; do read -r x < "$f" 2>/dev/null && { n="${f%/ppid}"; ch[$x]+=" ${n#/proc/}"; }; done
+      while [ -n "$q" ]; do set -- $q; q=""; for x; do for n in ${ch[$x]:-}; do out="$out $n"; q="$q $n"; done; done; done
+      echo $out
+    }
     claude "$@" <&0 > "$o" 2>&1 &
     c=$!
-    trap '\''w=$(cat /proc/$c/winpid 2>/dev/null)
+    trap '\''all="$c $(tree "$c")"; w=$(cat /proc/$c/winpid 2>/dev/null)
           { [ -n "$w" ] && taskkill //T //F //PID "$w" >/dev/null 2>&1; } || kill "$c" 2>/dev/null
+          for k in $all; do kill -KILL "$k" 2>/dev/null; done
           exit 124'\'' TERM
     wait "$c"' _ "$outf" "$@"
 }

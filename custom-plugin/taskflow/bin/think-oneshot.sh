@@ -21,7 +21,7 @@
 #
 # 요청서 발행 (measure):
 #   모델이 끝나자마자 이 run 이 바꾼 PUBLISH 파일과 그 파일이 인용한 ref/ 사본을 검사한다. 문제 있는 것은 격리하고
-#   이전본을 되돌린다. 커밋하지 않고 끝나는 모든 경로(거부 · 반환 · 측정불일치 · 시간 초과 · TERM/INT)에서는
+#   이전본을 되돌린다. 커밋하지 않고 끝나는 모든 경로(거부 · 반환 · 측정불일치 · 시간 초과 · TERM/INT/HUP)에서는
 #   모델 프로세스 트리를 먼저 끝내고 남은 발행분을 회수한다. 이미 있던 근거 사본은 고치지 않는다(md5 로 고정된다).
 #
 # 사용:
@@ -40,11 +40,12 @@
 #   NEW_ISS: <개수>                새 ISS 등재 수 — 번호를 전역 예약해 프롬프트에 넣는다. 없으면 새 ISS 금지
 #   PUBLISH: <이름>[, <이름>]      measure 모드에서 발행할 요청서 (docs/wbs/issue/request/ 아래).
 #                                  본문의 ref/ 경로 · req<번호>…txt 이름은 request/ref/ 에 그대로 있어야 한다.
-#                                  ref/ 경로나 md5 를 쓴 줄은 사본 1개 + md5 1~2개(CRLF · LF 값), 그중 하나가 맞아야 한다
+#                                  사본을 인용한 줄은 사본 1개 + md5 1~2개(CRLF · LF 값)이고, 그중 하나가 맞아야 한다.
+#                                  이미 있는 사본은 고치지 않는다(고치면 거부)
 #
 # 종료 코드: 0 성공 / 1 사용·준비 오류 / 3 모델이 범위 밖으로 반환 / 4 게이트 거부(커밋 안 함)
 #           5 모델 실행 실패·시간 초과·레이트 리밋 / 6 측정불일치(커밋 안 함) / 7 settle 보류
-#           8 빈 레인 없음(미반영 커밋 레인뿐이면 바로)·대상 겹침 대기 초과 / 130·143 INT·TERM
+#           8 빈 레인 없음(미반영 커밋 레인뿐이면 바로)·대상 겹침 대기 초과 / 129·130·143 HUP·INT·TERM
 #
 # 환경변수: THINK_ONESHOT_MODEL(기본 opus) · THINK_ONESHOT_EFFORT(기본 xhigh) · THINK_ONESHOT_TIMEOUT_MIN(기본 doc 60 · measure 180)
 #           THINK_ONESHOT_PERM(기본 auto) · THINK_ONESHOT_LANES(기본 6) · THINK_ONESHOT_WAIT_MIN(기본 30)
@@ -111,17 +112,19 @@ gm_lock() { regression_lock "think-oneshot 전역"; GM=1; }
 gm_unlock() { [ -n "$GM" ] || return 0; regression_unlock; GM=""; }
 trap 'pub_withdraw; unlock; gm_unlock' EXIT
 # 바깥 신호(호출 쪽 시간 초과 · Ctrl-C)로 끝날 때 — 모델 트리를 먼저 끝내야 회수 뒤에 다시 쓰지 않는다.
-# claude_with_timeout 의 timeout 에 TERM 을 주면 안쪽 bash 의 TERM 트랩이 claude 트리를 taskkill //T 한다.
-# taskkill 트리에서 빠지는 MSYS 자손(실측: 백그라운드 sleep)이 있어, 신호 시점의 자손 목록을 떠 두고 끝난 뒤 남은 것을 KILL 한다
-kids() { local f; for f in /proc/[0-9]*/ppid; do [ "$(cat "$f" 2>/dev/null)" = "$1" ] && { f="${f%/ppid}"; echo "${f#/proc/}"; }; done; }
-tree() { local k; for k in $(kids "$1"); do echo "$k"; tree "$k"; done; }
+# CPID(서브셸)의 자식 = claude_with_timeout 의 timeout. 거기에 TERM 을 주면 lib 의 트리 회수를 그대로 탄다
+# timeout 을 띄우기 전이면 자식이 없다 — 그때는 서브셸 자체를 끝낸다(아직 모델이 없다).
+# 커밋 전이면 레인 worktree 를 기준으로 되돌린다(다음 run 이 미커밋 변경으로 레인을 건너뛰지 않게)
 on_sig() {
   trap '' TERM INT HUP
   if [ -n "$CPID" ]; then
-    local k all; all=$(tree "$CPID")
-    for k in $(kids "$CPID"); do kill -TERM "$k" 2>/dev/null; done
+    local f x k=""
+    for f in /proc/[0-9]*/ppid; do read -r x < "$f" 2>/dev/null && [ "$x" = "$CPID" ] && { f="${f%/ppid}"; k="$k ${f#/proc/}"; }; done
+    if [ -n "$k" ]; then kill -TERM $k 2>/dev/null; else kill -TERM "$CPID" 2>/dev/null; fi
     wait "$CPID" 2>/dev/null
-    for k in $all; do kill -KILL "$k" 2>/dev/null; done
+  fi
+  if [ -n "$LOCKED" ] && [ -n "$run" ] && [ -n "${base:-}" ] && [ "$PUB_KEEP" != 1 ]; then
+    restore "$run" "$base"; mark "$run" "signal $1"
   fi
   echo "!!! 신호로 중단 ($1)" >&2; exit "$1"
 }
@@ -186,10 +189,11 @@ cite_paths() { local s; s=$(cat); { printf '%s\n' "$s" | ref_paths; printf '%s\n
 
 # 요청서 1개 검사 — 내용 + 근거 사본 인용. 문제 없으면 빈 출력
 #   인용된 사본(ref/ 경로 · req<번호>…txt 이름)은 request/ref/ 에 있어야 한다.
-#   ref/ 경로를 쓴 줄 · md5 를 쓴 줄은 사본 1개 + md5 1~2개(CRLF 값 · LF 환산 값)이고, 그중 하나가 실제 md5 와 같아야 한다
+#   사본을 인용한 줄(어느 꼴이든)은 사본 1개 + md5 1~2개(CRLF 값 · LF 환산 값)이고, 그중 하나가 실제 md5 와 같아야 한다
 pub_problem() { # $1 = 파일
-  local f="$1" ln p r want got q
+  local f="$1" ln p want got q
   p=$(pub_content "$f"); [ -z "$p" ] || { echo "$p"; return; }
+  p=$(grep -n '\\' "$f" | head -1 | cut -d: -f1); [ -z "$p" ] || { echo "백슬래시 ${p}행 — 요청서 경로는 / 로 쓴다(백슬래시 경로는 사본 인용 검사를 빠져나간다)"; return; }
   while IFS= read -r ln; do
     ln="${ln%$'\r'}"
     p=$(printf '%s\n' "$ln" | cite_paths); [ -n "$p" ] || continue
@@ -197,9 +201,7 @@ pub_problem() { # $1 = 파일
       case "$q" in *..*) echo "근거 사본 경로에 .. : $q"; return ;; esac
       [ -f "$REQDIR/$q" ] || { echo "근거 사본 없음: $q"; return; }
     done
-    r=$(printf '%s\n' "$ln" | ref_paths)
     want=$(printf '%s\n' "$ln" | grep -oE '(^|[^0-9a-fA-F])[0-9a-f]{32}($|[^0-9a-fA-F])' | grep -oE '[0-9a-f]{32}')
-    [ -n "$r" ] || [ -n "$want" ] || continue
     [ "$(printf '%s\n' "$p" | wc -l)" = 1 ] && case "$(printf '%s\n' "$want" | grep -c .)" in 1|2) true ;; *) false ;; esac \
       || { echo "근거 사본 인용은 한 줄에 사본 1개 + md5 1~2개: $(echo $p)"; return; }
     got=$(md5sum "$REQDIR/$p" | cut -c1-32)
@@ -221,15 +223,12 @@ pub_pull() { # $1 = REQDIR 상대 경로 / $2 = 보관 폴더 이름(quarantine 
 # 이 run 이 바꾼 발행분 — OWN = 바뀐 PUBLISH 파일 + 그 파일이 인용한 사본 중 바뀐 것. PUB_CHANGED = 바뀐 전부
 pub_own() {
   local p q
-  PUB_CHANGED=$(comm -13 <(printf '%s
-' "$PUB_BEFORE") <(snap_req) | cut -c35-)
+  PUB_CHANGED=$(comm -13 <(printf '%s\n' "$PUB_BEFORE") <(snap_req) | cut -c35-)
   OWN=""
-  for p in $PUBLISH; do printf '%s
-' "$PUB_CHANGED" | grep -qxF "$p" && OWN="$OWN $p"; done
+  for p in $PUBLISH; do printf '%s\n' "$PUB_CHANGED" | grep -qxF "$p" && OWN="$OWN $p"; done
   for p in $OWN; do
     for q in $(cite_paths < "$REQDIR/$p"); do
-      printf '%s
-' "$PUB_CHANGED" | grep -qxF "$q" || continue
+      printf '%s\n' "$PUB_CHANGED" | grep -qxF "$q" || continue
       case " $OWN " in *" $q "*) ;; *) OWN="$OWN $q" ;; esac
     done
   done
@@ -237,14 +236,13 @@ pub_own() {
 }
 
 # run 전에도 있었고 이전본 사본이 없는 파일 = 이미 있던 근거 사본. md5 로 인용되므로 고치지 않는다 — 되돌릴 판도 없다
-pub_fixed() { printf '%s
-' "$PUB_BEFORE" | cut -c35- | grep -qxF "$1" && [ ! -f "$run/pub-before/$1" ]; }
+pub_fixed() { printf '%s\n' "$PUB_BEFORE" | cut -c35- | grep -qxF "$1" && [ ! -f "$run/pub-before/$1" ]; }
 
 # 요청서 발행 게이트 — 모델이 끝나자마자, 어떤 종료 경로보다 먼저 돈다.
 # OWN 을 하나도 빼지 않고 검사해 문제 있는 것은 전부 격리한 뒤 거부한다. 이미 있던 근거 사본을 고쳤으면 거부하되,
 # 되돌릴 판이 없으니 비밀값이 든 경우에만 격리하고 아니면 그 자리에 둔다
 pub_gate() {
-  local p q r bad=""
+  local p q r bad="" PUB_Q=""
   pub_own; PUB_GATED=1
   while IFS= read -r q; do
     [ -n "$q" ] || continue
@@ -255,14 +253,14 @@ pub_gate() {
   for p in $OWN; do
     case "$p" in ref/*) r=$(pub_content "$REQDIR/$p") ;; *) r=$(pub_problem "$REQDIR/$p") ;; esac
     if pub_fixed "$p"; then
-      bad="$bad${bad:+ · }$p: 이미 있던 근거 사본을 고쳤다(되돌릴 판 없음)${r:+ · $r}"
-      [ -z "$r" ] || pub_pull "$p" quarantine
+      bad="$bad${bad:+ · }$p: 이미 있던 근거 사본을 고쳤다 — $REQDIR/$p 에 고친 판이 남아 있다(이전본 없음)${r:+ · $r}"
+      [ -z "$r" ] || { pub_pull "$p" quarantine; PUB_Q=1; }
       continue
     fi
     [ -n "$r" ] || continue
-    bad="$bad${bad:+ · }$p: $r"; pub_pull "$p" quarantine
+    bad="$bad${bad:+ · }$p: $r"; pub_pull "$p" quarantine; PUB_Q=1
   done
-  [ -z "$bad" ] || { info; reject "$run" "$base" "요청서 $bad (격리: $run/quarantine/)"; }
+  [ -z "$bad" ] || { info; reject "$run" "$base" "요청서 $bad${PUB_Q:+ (격리: $run/quarantine/)}"; }
 }
 
 # 커밋하지 않고 끝나면(EXIT 트랩) 이 run 의 남은 발행분을 회수한다. 게이트 전(신호)이면 여기서 OWN 을 구한다.
@@ -273,7 +271,7 @@ pub_withdraw() {
   [ -n "$PUB_GATED" ] || pub_own
   for p in $OWN; do
     [ -e "$REQDIR/$p" ] || continue
-    pub_fixed "$p" && continue
+    if pub_fixed "$p"; then [ -z "$(pub_content "$REQDIR/$p")" ] || pub_pull "$p" quarantine; continue; fi
     pub_pull "$p" withdrawn
   done
   [ -d "$run/withdrawn" ] && echo "--- 커밋하지 않아 이 run 의 발행분을 회수했다: $run/withdrawn/"
@@ -465,7 +463,7 @@ build_measure() {
 - php 부하 게이트는 프로세스 수로 걸지 않는다(상주 php 가 10개 넘게 늘 있다). 20초 사이 CPU 시간이 늘어난 php 가 2개 이상이면 기다린다 — tasklist //V //FO CSV 를 20초 간격으로 두 번 떠 CPU 시간을 비교한다.
 - phpunit DB 계열은 tests DBGroup(샌드박스 127.0.0.1)만 쓴다. 무거운 스위트 · 정착 회귀는 공용 회귀 잠금을 잡은 같은 셸에서 돌린다: \`bash -c '. $LOCKLIB; regression_lock "think-oneshot 레인 $LANE"; trap regression_unlock EXIT; <명령>'\`
 - 판정은 exit 코드로 한다. \`| tail\` · timeout 파이프로 exit 를 가리지 않는다.
-- 요청서 발행: $REQDIR 아래 ${PUBLISH:-'(PUBLISH 없음 — 발행하지 않는다)'} 만 쓴다. 요청서 안 경로는 레포 상대 경로만 쓴다. 근거 사본은 request/ref/ 에 두고 「ref/<파일> … md5 <32자리>」를 한 줄에 하나씩 쓴다(md5 없는 인용은 거부된다). 근거 사본에도 이메일 · 키 · 127.0.0.1 밖 호스트를 넣지 않는다.
+- 요청서 발행: $REQDIR 아래 ${PUBLISH:-'(PUBLISH 없음 — 발행하지 않는다)'} 만 쓴다. 요청서 안 경로는 레포 상대 경로만 쓴다. 근거 사본은 request/ref/ 에 새 이름으로 두고, 인용(「ref/<파일>」이든 「req<번호>…txt」 이름만이든)은 한 줄에 사본 1개와 그 md5 를 쓴다 — md5 는 1개, CRLF · LF 값을 함께 적을 때만 2개. 본문에 나온 사본 이름은 모두 request/ref/ 에 그 이름으로 있어야 한다. md5 없는 인용 · 없는 사본 · 이미 있는 사본 수정은 거부된다. 근거 사본에도 이메일 · 키 · 127.0.0.1 밖 호스트를 넣지 않는다.
 - 금지: git clean · rm -rf · push · reset · develop 직접 쓰기 · 메인 트리 소스 쓰기 · .env 읽기·복사·출력 · find · kill · DB 쓰기 · live/prd/NCP/hermes 접속.
 - 문서 본문에 새로 쓰는 줄에는 백슬래시 · 탭을 넣지 않고, @ 는 위 PII 가림 꼴에만 쓴다(ISS-LIST 생성기 · PII 가드 오탐 방지). iss-domain-map.tsv 의 탭 구분자는 예외다.
 EOF
@@ -641,10 +639,12 @@ cmd_run() {
   msg=$(sed -nE 's/\r$//; s/^COMMIT:[[:space:]]*//p' "$run/RESULT.md" | head -1)
   p=$(commit_msg_problem "$msg"); [ -z "$p" ] || { info "$used"; reject "$run" "$base" "커밋 메시지: $p"; }
 
-  g commit -q -m "$msg" || { info "$used"; reject "$run" "$base" "git commit 실패"; }
+  trap '' TERM INT HUP   # 커밋 ~ 기록은 끊기지 않게 — 커밋 뒤 PUB_KEEP 전에 끊기면 커밋된 run 의 발행분을 회수하게 된다
+  g commit -q -m "$msg" || { trap 'on_sig 143' TERM; trap 'on_sig 130' INT; trap 'on_sig 129' HUP; info "$used"; reject "$run" "$base" "git commit 실패"; }
   PUB_KEEP=1
   g rev-parse HEAD > "$LST/gated.sha"
   printf '%s\n' "${TARGETS:-*}" > "$LST/pending-targets"
+  trap 'on_sig 143' TERM; trap 'on_sig 130' INT; trap 'on_sig 129' HUP
   mark "$run" "committed $(g rev-parse --short HEAD) (레인 $LANE)"
   info "$used"
   unlock
@@ -697,9 +697,7 @@ settle_one() { # 레인 1개 (전역 잠금 · 레인 잠금 안). 실패 시 7 
     [ -n "$r" ] || { bad=$(g diff "$BASE" HEAD -U0 -- docs/wbs | bad_shas); [ -z "$bad" ] || r="rebase 뒤 develop 조상이 아닌 SHA: $(echo $bad)"; }
     [ -n "$r" ] || chk_isslist "$out/settle-check.txt" || r="rebase 뒤 iss-list 검사 실패"
     # 재생성 결과는 줄바꿈만 다를 수 있다(core.autocrlf) — 내용으로 비교하고 worktree 는 커밋 상태로 돌린다
-    [ -n "$r" ] || cmp -s <(g show "HEAD:$ISS_LIST" | tr -d '
-') <(tr -d '
-' < "$LWT/$ISS_LIST") || r="rebase 뒤 ISS-LIST 가 다시 바뀌었다"
+    [ -n "$r" ] || cmp -s <(g show "HEAD:$ISS_LIST" | tr -d '\r') <(tr -d '\r' < "$LWT/$ISS_LIST") || r="rebase 뒤 ISS-LIST 가 다시 바뀌었다"
     g checkout -q -- "$ISS_LIST" 2>/dev/null
     [ -n "$r" ] || [ -z "$(g status --porcelain --untracked-files=all)" ] || r="rebase 뒤 worktree 에 남은 변경"
     [ -n "$r" ] || chk_phpunit tests/unit/IssueDocsPiiGuardTest.php "$out/settle-pii.txt" || r="rebase 뒤 PII 가드 실패"
