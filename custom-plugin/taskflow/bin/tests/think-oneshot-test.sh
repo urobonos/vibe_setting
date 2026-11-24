@@ -97,6 +97,14 @@ case "$FAKE_ACT" in
             printf 'ISS-9\tMember\r\n' >> docs/wbs/tools/iss-domain-map.tsv; res 완료 "docs(wbs): 새 이슈" ;;
   fm_mismatch) printf -- '---\r\n이슈: ISS-99\r\n---\r\n' > "docs/wbs/issue/pending/2026-11-24-ISS-$RV-f.md"
             printf 'ISS-%s\tMember\r\nISS-99\tMember\r\n' "$RV" >> docs/wbs/tools/iss-domain-map.tsv; res 완료 "docs(wbs): ISS-$RV 등재" ;;
+  m_req)    rec 측정; echo chain > "$MD/chain.log"; pub "\`req1-a.txt\` → app/x.php md5 $REF_MD5"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_reqmiss) rec 측정; echo chain > "$MD/chain.log"; pub "\`req1-zz.txt\` → app/x.php"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_md5two) rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef · LF $REF_MD5"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_md5three) rec 측정; echo chain > "$MD/chain.log"
+            pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef $REF_MD5 fedcba9876543210fedcba9876543210"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_reffix) rec 측정; echo chain > "$MD/chain.log"; printf 'b\n' > "$RQ/ref/req1-a.txt"
+            pub "근거 ref/req1-a.txt md5 $(md5sum "$RQ/ref/req1-a.txt" | cut -c1-32)"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_sleep)  pub "담당 abc@example.com"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
   m_badmd5) rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_host)   rec 측정; echo chain > "$MD/chain.log"; pub "접속 10.1.2.3"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
 esac
@@ -162,7 +170,7 @@ check "커밋 메시지 그대로" "docs(wbs): ISS-1 기록" "$(git -C "$W" log 
 check "trailer 없음" "" "$(git -C "$W" log -1 --format=%b)"
 check "실행 정보 — 레인" yes "$(has '^- 레인: 1' "$(lastrun)/RESULT.md")"
 check "실행 정보 — 비용" yes "$(has '비용(USD): 0.1250' "$(lastrun)/RESULT.md")"
-req record; check "미반영 커밋 있으면 run 거부 → 1" 1 "$(T record)"
+req record; check "미반영 커밋 레인뿐이면 바로 8" 8 "$(T record)"
 bash "$SUT" settle > "$TMP/settle1.txt" 2>&1; check "settle exit" 0 $?
 check "settle 은 develop 을 옮기지 않는다" 1 "$(ahead)"
 check "ff 대상 · 부모 출력" yes "$(has "ff 대상: $(git -C "$R" rev-parse wip/think-oneshot) · 부모 = 현재 develop $(git -C "$R" rev-parse develop)" "$TMP/settle1.txt")"
@@ -213,6 +221,7 @@ req r_dup "TARGETS: ISS-1"; check "미정착 레인 1 과 대상 겹침 → 8" 8
 check "겹침 사유 = 미정착" yes "$(has '미정착 · ISS-1' "$TMP/out-r_dup.txt")"; check "레인 2 는 그대로" 0 "$(ahead wip/think-oneshot-2)"
 req regR "TARGETS: ISS-50\nNEW_ISS: 1"; check "레인 1 미정착 → 레인 2 로 → 0" 0 "$(T regR)"
 check "레인 2 에서 실행" yes "$(has '레인 2' "$TMP/out-regR.txt")"; check "레인 2 커밋 1" 1 "$(ahead wip/think-oneshot-2)"
+req r_full "TARGETS: ISS-77"; check "두 레인 모두 미정착(실행 중 없음) → 바로 8" 8 "$(T r_full)"; check "r_full 사유" yes "$(has '빈 레인 없음' "$TMP/out-r_full.txt")"
 bash "$SUT" settle > "$TMP/s5.txt" 2>&1; check "settle → 레인 1 먼저" 0 $?; check "레인 1 출력" yes "$(has '레인 1 ff 대상' "$TMP/s5.txt")"
 bash "$SUT" settle --lane 2 > "$TMP/s6.txt" 2>&1; check "레인 1 ff 전 레인 2 → 7" 7 $?
 bash "$SUT" settle > "$TMP/s7.txt" 2>&1; check "OPS 전 재 settle 은 다시 레인 1" yes "$(has '레인 1 ff 대상' "$TMP/s7.txt")"
@@ -247,6 +256,7 @@ mreset() { rm -f "$RQ/claude_iss1_nov24.txt" "$RQ/claude_iss2_nov24.txt" "$RQ/re
 mreset; req m_ok "$MH"; check "측정 완료 → 0" 0 "$(T m_ok)"; check "측정 커밋" 1 "$(ahead)"
 check "요청서 발행" yes "$([ -f "$RQ/claude_iss1_nov24.txt" ] && echo yes)"
 check "프롬프트 — 백슬래시·탭 금지 · @ 는 가림 꼴만" yes "$(has '백슬래시 · 탭을 넣지 않고, @ 는' "$TMP/prompt.txt")"
+check "프롬프트 — 부하 게이트는 CPU 증가분" yes "$(has '20초 사이 CPU 시간이 늘어난 php 가 2개 이상' "$TMP/prompt.txt")"
 check "프롬프트 — DBGroup · 회귀 잠금" yes "$(has 'DBGroup.*regression_lock' "$TMP/prompt.txt")"
 bash "$SUT" discard --yes > /dev/null 2>&1
 declare -A mwhy=([m_nosha]="setup SHA 없음" [m_nochain]="chain.log 없음" [m_pii]="이메일" [m_noref]="근거 사본 없음" \
@@ -256,7 +266,7 @@ for a in m_nosha m_nochain m_pii m_noref m_badmd5 m_host; do
   check "$a 사유" yes "$(has "${mwhy[$a]}" "$TMP/out-$a.txt")"
 done
 check "PII 요청서는 격리" yes "$([ -f "$(lastrun)/quarantine/claude_iss1_nov24.txt" ] && [ ! -f "$RQ/claude_iss1_nov24.txt" ] && echo yes)"
-mreset; req m_nomd5 "$MH"; check "md5 없는 인용 → 4" 4 "$(T m_nomd5)"; check "m_nomd5 사유" yes "$(has 'md5 1개' "$TMP/out-m_nomd5.txt")"
+mreset; req m_nomd5 "$MH"; check "md5 없는 인용 → 4" 4 "$(T m_nomd5)"; check "m_nomd5 사유" yes "$(has 'md5 1~2개' "$TMP/out-m_nomd5.txt")"
 inq() { [ -f "$(lastrun)/quarantine/$1" ] && [ ! -e "$RQ/$1" ] && echo yes || echo no; }   # 격리됐고 발행 폴더엔 없다
 inw() { [ -f "$(lastrun)/withdrawn/$1" ] && [ ! -e "$RQ/$1" ] && echo yes || echo no; }   # 회수됐고 발행 폴더엔 없다
 mreset; req m_pii_nores "$MH"; check "RESULT 없어도 발행 게이트가 먼저 → 4" 4 "$(T m_pii_nores)"; check "RESULT 없음 PII 격리" yes "$(inq claude_iss1_nov24.txt)"
@@ -275,6 +285,22 @@ check "측정 worktree 경고" yes "$(has '측정 worktree 가 남아 있다' "$
 rm -rf "$TMP/mroot/m1"; bash "$SUT" discard --yes > /dev/null 2>&1
 mreset; req m_mismatch "$MH"; check "측정불일치 → 6" 6 "$(T m_mismatch)"; check "측정불일치 커밋 없음" 0 "$(ahead)"; check "측정불일치 깨끗" 0 "$(dirty)"
 check "측정불일치 발행분 회수" yes "$(inw claude_iss1_nov24.txt)"
+mreset; req m_req "$MH"; check "ref/ 없는 사본 이름 인용(있음) → 0" 0 "$(T m_req)"; bash "$SUT" discard --yes > /dev/null 2>&1
+mreset; req m_reqmiss "$MH"; check "ref/ 없는 사본 이름 인용(없음) → 4" 4 "$(T m_reqmiss)"
+check "m_reqmiss 사유" yes "$(has '근거 사본 없음: ref/req1-zz.txt' "$TMP/out-m_reqmiss.txt")"; check "m_reqmiss 격리" yes "$(inq claude_iss1_nov24.txt)"
+mreset; req m_md5two "$MH"; check "md5 2개 중 하나 맞음 → 0" 0 "$(T m_md5two)"; bash "$SUT" discard --yes > /dev/null 2>&1
+mreset; req m_md5three "$MH"; check "md5 3개 → 4" 4 "$(T m_md5three)"
+mreset; req m_reffix "$MH"; check "이미 있던 근거 사본 수정 → 4" 4 "$(T m_reffix)"
+check "m_reffix 사유" yes "$(has '이미 있던 근거 사본을 고쳤다' "$TMP/out-m_reffix.txt")"
+check "고친 기존 사본은 그 자리(지우지 않음)" b "$(cat "$RQ/ref/req1-a.txt")"; check "m_reffix 요청서 회수" yes "$(inw claude_iss1_nov24.txt)"
+printf 'a\n' > "$RQ/ref/req1-a.txt"
+mreset; rm -f "$TMP/sleep.pid"; req m_sleep "$MH"
+FAKE_ACT=m_sleep FAKE_SLEEP_PID="$TMP/sleep.pid" bash "$SUT" run "$TMP/req-m_sleep.md" > "$TMP/out-m_sleep.txt" 2>&1 & sp=$!
+for i in $(seq 1 60); do [ -s "$TMP/sleep.pid" ] && break; sleep 0.5; done
+kill -TERM "$sp"; wait "$sp"; check "모델 실행 중 TERM → 143" 143 $?
+check "TERM 뒤 발행분 회수" yes "$(inw claude_iss1_nov24.txt)"
+sleep 1; check "TERM 뒤 모델 자식 없음" no "$(kill -0 "$(cat "$TMP/sleep.pid" 2>/dev/null)" 2>/dev/null && echo yes || echo no)"
+check "TERM 뒤 레인 잠금 해제" no "$([ -d "$TMP/state/.lock" ] && echo yes || echo no)"; check "TERM 뒤 깨끗" 0 "$(dirty)"
 req m_bad "MODE: measure\nMEASURE_DIR: $TMP/elsewhere"; check "MEASURE_DIR 범위 밖 → 1" 1 "$(T m_bad)"
 req p_doc "PUBLISH: claude_iss1_nov24.txt"; check "doc 모드 PUBLISH → 1" 1 "$(T p_doc)"
 
