@@ -1896,7 +1896,7 @@ echo x > src.txt'
     l_case "[L-23] 짝 없는 따옴표 — 파싱 실패는 막는다" 2 'echo "abc'
     l_case "[L-24] 줄 잇기 rm" 2 'rm \
 src.txt'
-    l_case "[L-25] 변수 경로 쓰기는 미해석으로 막는다" 2 'D=/tmp/x; echo x > $D/src.txt'
+    l_case "[L-25] 변수 경로 쓰기는 미해석으로 막는다" 2 'read D; echo x > $D/src.txt'
     # 커밋 메시지 heredoc 본문의 비교·화살표·fd 복제 글자 — 리다이렉트가 아니다(통과), 같은 명령 뒤의 실제 쓰기는 막는다
     l_case "[L-26] 커밋 메시지 heredoc 본문의 >= · -> · 2>&1" 0 "git commit -F - <<'EOF'
 feat(x): 제목
