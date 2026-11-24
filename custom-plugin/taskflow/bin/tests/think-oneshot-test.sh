@@ -300,6 +300,12 @@ check "m_reqmiss 사유" yes "$(has '근거 사본 없음: ref/req1-zz.txt' "$TM
 ( . "$(dirname "$SUT")/lib/claude-run.sh"; ( ( sleep 20 & sleep 20 & wait ) & ( sleep 20 & wait ) & wait ) & pp=$!; sleep 1
   n1=$(msys_tree $pp 1 | wc -w); na=$(msys_tree $pp | wc -w); kill_tree $pp; echo "$n1 $na" ) > "$TMP/tree.txt" 2>&1
 check "msys_tree 직계만(자식 2)" 2 "$(cut -d' ' -f1 "$TMP/tree.txt")"; check "msys_tree 전체(자식 2 + 손자 3)" 5 "$(cut -d' ' -f2 "$TMP/tree.txt")"
+( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
+  REQDIR="$TMP/gs/rq"; run="$TMP/gs/run"; mkdir -p "$REQDIR/ref" "$run/pub-before"; printf 'a\n' > "$REQDIR/ref/req1-a.txt"
+  PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""
+  printf 'password = hunter2secret\n' > "$REQDIR/ref/req1-a.txt"; printf '근거 ref/req1-a.txt md5 x\n' > "$REQDIR/claude_x.txt"
+  pub_own; PUB_GATED=1; pub_withdraw ) > "$TMP/gs.txt" 2>&1
+check "게이트 검사 도중 신호 — 비밀값 든 기존 사본 격리" yes "$([ -f "$TMP/gs/run/quarantine/ref/req1-a.txt" ] && [ ! -e "$TMP/gs/rq/ref/req1-a.txt" ] && echo yes)"
 mreset; req m_case "$MH"; check "대소문자 다른 인용(REF/) → 없는 사본 4" 4 "$(T m_case)"; check "m_case 사유" yes "$(has '근거 사본 없음: ref/req9-none.txt' "$TMP/out-m_case.txt")"
 mreset; req m_noeol "$MH"; check "끝 개행 없는 md5 없는 인용 → 4" 4 "$(T m_noeol)"
 mreset; printf '옛 인용 req1-a.txt (md5 없음)\r\n' > "$RQ/claude_iss1_nov24.txt"; req m_nscr "$MH"

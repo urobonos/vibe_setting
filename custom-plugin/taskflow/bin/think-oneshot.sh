@@ -77,7 +77,7 @@ DMAP=docs/wbs/tools/iss-domain-map.tsv
 PUB_RE='^claude_iss[0-9]+_[a-z]{3}[0-9]{2}\.txt$'
 
 PY=$(command -v python 2>/dev/null || command -v python3 2>/dev/null || true)
-LANE="" LWT="" BR="" LST="" LOCKED="" GM="" run="" OWN="" PUB_ARMED="" PUB_KEEP="" PUB_BEFORE="" PUB_GATED="" PUB_CHANGED="" CPID=""
+LANE="" LWT="" BR="" LST="" LOCKED="" GM="" run="" OWN="" PUB_ARMED="" PUB_KEEP="" PUB_BEFORE="" PUB_GATED="" PUB_TOLD="" PUB_CHANGED="" CPID=""
 
 # ── 레인 ─────────────────────────────────────────────────────────────────
 lane_br() { if [ "$1" = 1 ]; then echo wip/think-oneshot; else echo "wip/think-oneshot-$1"; fi; }
@@ -194,13 +194,14 @@ cite_paths() { local s; s=$(tr -s '\\/' '//'); { printf '%s\n' "$s" | ref_paths;
 #   사본을 인용한 줄(어느 꼴이든)은 사본 1개 + md5 1~2개(CRLF 값 · LF 환산 값)이고, 그중 하나가 실제 md5 와 같아야 한다.
 #   인용 검사는 이 run 이 더한 줄만 본다 — 이미 있던 요청서를 PUBLISH 로 이어 쓸 때 옛 줄(md5 없던 시절)로 거부하지 않는다
 pub_problem() { # $1 = 파일 / $2 = run 전 판(없으면 전체가 새 줄)
-  local f="$1" old="${2:-}" ln p want got q
+  local f="$1" old="${2:-}" ln p want got q oldn=""
+  [ -f "$old" ] && oldn=$(tr -d '\r' < "$old")
   p=$(pub_content "$f"); [ -z "$p" ] || { echo "$p"; return; }
   local cue='[Rr][Ee][Ff][/\\]|[Rr][Ee][Qq][0-9]'   # 인용 후보가 아닌 줄은 fork 없이 건너뛴다(줄마다 fork 면 Cygwin 에서 파일당 수십 초)
   while IFS= read -r ln || [ -n "$ln" ]; do
     [[ "$ln" =~ $cue ]] || continue
     ln="${ln%$'\r'}"
-    [ -f "$old" ] && grep -qxF -- "$ln" "$old" && continue
+    [ -n "$oldn" ] && grep -qxF -- "$ln" <<< "$oldn" && continue
     p=$(printf '%s\n' "$ln" | cite_paths); [ -n "$p" ] || continue
     for q in $p; do
       case "$q" in *..*) echo "근거 사본 경로에 .. : $q"; return ;; esac
@@ -266,6 +267,7 @@ pub_gate() {
     [ -n "$r" ] || continue
     bad="$bad${bad:+ · }$p: $r"; pub_pull "$p" quarantine; PUB_Q=1
   done
+  PUB_TOLD=1   # 여기부터 기존 사본은 게이트가 격리했거나 거부 사유로 알린다 — 루프 도중 신호면 withdraw 가 맡는다
   [ -z "$bad" ] || { info; reject "$run" "$base" "요청서 $bad${PUB_Q:+ (격리: $run/quarantine/)}"; }
 }
 
@@ -278,7 +280,7 @@ pub_withdraw() {
   for p in $OWN; do
     [ -e "$REQDIR/$p" ] || continue
     if pub_fixed "$p"; then
-      [ -n "$PUB_GATED" ] && continue   # 게이트를 탔으면 게이트가 이미 격리하거나 알렸다 — 여기는 게이트 전(신호) 경로만
+      [ -n "$PUB_TOLD" ] && continue   # 게이트 검사가 끝났으면 게이트가 이미 격리하거나 알렸다
       if [ -n "$(pub_content "$REQDIR/$p")" ]; then pub_pull "$p" quarantine; echo "!!! 이미 있던 근거 사본을 고쳤고 비밀값이 있어 격리했다: $run/quarantine/$p"
       else echo "!!! 이미 있던 근거 사본을 고쳤다 — $REQDIR/$p 에 고친 판이 남아 있다(이전본 없음)"; fi
       continue
