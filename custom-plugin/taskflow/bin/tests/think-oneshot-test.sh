@@ -339,6 +339,13 @@ check "격리 도중 끊겨도 원본 자리가 비지 않음" new "$(cat "$TMP/
   pub_pull a.txt quarantine; echo "a=$?"; pub_pull b.txt quarantine; echo "b=$?"; pub_pull c.txt quarantine; echo "c=$?"; pub_pull d.txt quarantine; echo "d=$?"; echo "OWN=$OWN" ) > "$TMP/pf.txt" 2>&1
 check "보관 실패 — 이전본 덮어씀 2 · mv 0 · 못 치움 1(둘)" "a=2 b=0 c=1 d=1 OWN=c.txt d.txt" "$(grep -E '^(a|b|c|d|OWN)=' "$TMP/pf.txt" | tr '\n' ' ' | sed 's/ $//')"
 check "보관 실패 — 자리 상태" "old gone pii pii pii" "$(cat "$TMP/pf/rq/a.txt") $([ -e "$TMP/pf/rq/b.txt" ] && echo left || echo gone) $(cat "$TMP/pf/run/quarantine/b.txt") $(cat "$TMP/pf/rq/c.txt") $(cat "$TMP/pf/rq/d.txt")"
+( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
+  REQDIR="$TMP/fw/rq"; run="$TMP/fw/run"; mkdir -p "$REQDIR/ref" "$run/pub-before"; printf 'a\n' > "$REQDIR/ref/req1-a.txt"
+  PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""; PUB_GATED=""; PUB_STORED=""
+  printf 'password = hunter2secret\n' > "$REQDIR/ref/req1-a.txt"; printf '근거 ref/req1-a.txt md5 x\n' > "$REQDIR/claude_x.txt"
+  cp() { case "$3" in "$run"/quarantine/*) return 1 ;; esac; command cp "$@"; }; mv() { case "$2" in "$run"/quarantine/*) return 1 ;; esac; command mv "$@"; }
+  pub_withdraw ) > "$TMP/fw.txt" 2>&1
+check "격리 실패면 격리했다 · 격리분 알림 없음" "0 0 1" "$(grep -c '격리했다' "$TMP/fw.txt") $(grep -c '격리분' "$TMP/fw.txt") $(grep -c '그 자리에 남았다' "$TMP/fw.txt")"
 check "보관 실패 — WARN 버림 1 · 남음 2" "1 2" "$(grep -c '버렸다' "$TMP/pf/run/WARN.md") $(grep -c '그 자리에 남았다' "$TMP/pf/run/WARN.md")"
 ( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
   REQDIR="$TMP/wq/rq"; run="$TMP/wq/run"; mkdir -p "$REQDIR/ref" "$run/pub-before" "$run/quarantine"

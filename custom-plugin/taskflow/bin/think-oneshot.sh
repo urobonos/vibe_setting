@@ -77,7 +77,7 @@ DMAP=docs/wbs/tools/iss-domain-map.tsv
 PUB_RE='^claude_iss[0-9]+_[a-z]{3}[0-9]{2}\.txt$'
 
 PY=$(command -v python 2>/dev/null || command -v python3 2>/dev/null || true)
-LANE="" LWT="" BR="" LST="" LOCKED="" GM="" run="" OWN="" PUB_ARMED="" PUB_KEEP="" PUB_BEFORE="" PUB_GATED="" PUB_TOLD="" PUB_CHANGED="" CPID=""
+LANE="" LWT="" BR="" LST="" LOCKED="" GM="" run="" OWN="" PUB_ARMED="" PUB_KEEP="" PUB_BEFORE="" PUB_GATED="" PUB_TOLD="" PUB_STORED="" PUB_CHANGED="" CPID=""
 
 # ── 레인 ─────────────────────────────────────────────────────────────────
 lane_br() { if [ "$1" = 1 ]; then echo wip/think-oneshot; else echo "wip/think-oneshot-$1"; fi; }
@@ -231,6 +231,7 @@ pub_pull() { # $1 = REQDIR 상대 경로 / $2 = 보관 폴더 이름(quarantine 
   elif [ ! -f "$b" ] && mv "$REQDIR/$1" "$run/$2/$1"; then :
   else rc=1
   fi
+  [ "$rc" = 2 ] || [ "$rc" = 1 ] || PUB_STORED="$PUB_STORED $2"
   [ "$rc" = 1 ] && { echo "!!! 보관 실패 — $REQDIR/$1 이 그 자리에 남았다(직접 확인 필요)" | tee -a "$run/WARN.md" >&2; return 1; }
   for x in $OWN; do [ "$x" = "$1" ] || o="$o $x"; done; OWN="${o# }"
   return "$rc"
@@ -294,14 +295,14 @@ pub_withdraw() {
     [ -e "$REQDIR/$p" ] || continue
     if pub_fixed "$p"; then
       [ -n "$PUB_TOLD" ] && continue   # 게이트 검사가 끝났으면 게이트가 이미 격리하거나 알렸다
-      if [ -n "$(pub_content "$REQDIR/$p")" ]; then pub_pull "$p" quarantine; echo "!!! 이미 있던 근거 사본을 고쳤고 비밀값이 있어 격리했다: $run/quarantine/$p"
+      if [ -n "$(pub_content "$REQDIR/$p")" ]; then pub_pull "$p" quarantine && echo "!!! 이미 있던 근거 사본을 고쳤고 비밀값이 있어 격리했다: $run/quarantine/$p"
       else echo "!!! 이미 있던 근거 사본을 고쳤다 — $REQDIR/$p 에 고친 판이 남아 있다(이전본 없음)"; fi
       continue
     fi
     if [ -n "$(pub_content "$REQDIR/$p")" ]; then pub_pull "$p" quarantine; else pub_pull "$p" withdrawn; fi
   done
-  [ -n "$(ls -A "$run/withdrawn" 2>/dev/null)" ] && echo "--- 커밋하지 않아 이 run 의 발행분을 회수했다: $run/withdrawn/"
-  [ -n "$(ls -A "$run/quarantine" 2>/dev/null)" ] && echo "--- 격리분: $run/quarantine/"
+  case " $PUB_STORED " in *" withdrawn "*) echo "--- 커밋하지 않아 이 run 의 발행분을 회수했다: $run/withdrawn/" ;; esac
+  case " $PUB_STORED " in *" quarantine "*) echo "--- 격리분: $run/quarantine/" ;; esac
   return 0
 }
 
