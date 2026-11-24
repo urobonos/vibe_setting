@@ -130,6 +130,10 @@ on_sig() {
   echo "!!! 신호로 중단 ($1)" >&2; exit "$1"
 }
 sig_arm() { trap 'on_sig 143' TERM; trap 'on_sig 130' INT; trap 'on_sig 129' HUP; }
+# 끊기면 기록이 사라지는 구간은 신호를 미뤘다가 구간 끝에서 처리한다(무시하면 호출부의 중단 요청이 사라진다)
+SIGQ=""
+sig_defer() { SIGQ=""; trap 'SIGQ=143' TERM; trap 'SIGQ=130' INT; trap 'SIGQ=129' HUP; }
+sig_resume() { sig_arm; [ -z "$SIGQ" ] || on_sig "$SIGQ"; }
 sig_arm
 
 ahead() { git -C "$REPO" rev-list --count "$BASE..$BR" 2>/dev/null || echo 0; }
@@ -248,8 +252,10 @@ pub_fixed() { printf '%s\n' "$PUB_BEFORE" | cut -c35- | grep -qxF "$1" && [ ! -f
 # 요청서 발행 게이트 — 모델이 끝나자마자, 어떤 종료 경로보다 먼저 돈다.
 # OWN 을 하나도 빼지 않고 검사해 문제 있는 것은 전부 격리한 뒤 거부한다. 이미 있던 근거 사본을 고쳤으면 거부하되,
 # 되돌릴 판이 없으니 비밀값이 든 경우에만 격리하고 아니면 그 자리에 둔다
+# 검사 ~ 거부 사유 출력은 신호를 미룬다 — 도중에 끊기면 격리 · 고친 기존 사본 사유가 출력 없이 사라진다
 pub_gate() {
   local p q r bad="" PUB_Q=""
+  sig_defer
   pub_own; PUB_GATED=1
   while IFS= read -r q; do
     [ -n "$q" ] || continue
@@ -267,8 +273,9 @@ pub_gate() {
     [ -n "$r" ] || continue
     bad="$bad${bad:+ · }$p: $r"; pub_pull "$p" quarantine; PUB_Q=1
   done
-  PUB_TOLD=1   # 여기부터 기존 사본은 게이트가 격리했거나 거부 사유로 알린다 — 루프 도중 신호면 withdraw 가 맡는다
+  PUB_TOLD=1   # 여기부터 기존 사본은 게이트가 격리했거나 거부 사유로 알린다
   [ -z "$bad" ] || { info; reject "$run" "$base" "요청서 $bad${PUB_Q:+ (격리: $run/quarantine/)}"; }
+  sig_resume
 }
 
 # 커밋하지 않고 끝나면(EXIT 트랩) 이 run 의 남은 발행분을 회수한다. 게이트 전(신호)이면 여기서 OWN 을 구한다.

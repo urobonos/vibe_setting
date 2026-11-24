@@ -306,6 +306,9 @@ check "msys_tree 직계만(자식 2)" 2 "$(cut -d' ' -f1 "$TMP/tree.txt")"; chec
   printf 'password = hunter2secret\n' > "$REQDIR/ref/req1-a.txt"; printf '근거 ref/req1-a.txt md5 x\n' > "$REQDIR/claude_x.txt"
   pub_own; PUB_GATED=1; pub_withdraw ) > "$TMP/gs.txt" 2>&1
 check "게이트 검사 도중 신호 — 비밀값 든 기존 사본 격리" yes "$([ -f "$TMP/gs/run/quarantine/ref/req1-a.txt" ] && [ ! -e "$TMP/gs/rq/ref/req1-a.txt" ] && echo yes)"
+( eval "$(sed -n '/^sig_arm()/p; /^sig_defer()/p; /^sig_resume()/p' "$SUT")"; on_sig() { echo "on_sig $1 뒤 $(cat "$TMP/sd.mark" 2>/dev/null)"; exit "$1"; }
+  sig_arm; sig_defer; kill -TERM $BASHPID; echo "구간 끝" > "$TMP/sd.mark"; sig_resume; echo "여기 오면 안 됨" ) > "$TMP/sd.txt" 2>&1
+check "미룬 신호는 구간을 끝낸 뒤 처리" "on_sig 143 뒤 구간 끝" "$(cat "$TMP/sd.txt")"
 mreset; req m_case "$MH"; check "대소문자 다른 인용(REF/) → 없는 사본 4" 4 "$(T m_case)"; check "m_case 사유" yes "$(has '근거 사본 없음: ref/req9-none.txt' "$TMP/out-m_case.txt")"
 mreset; req m_noeol "$MH"; check "끝 개행 없는 md5 없는 인용 → 4" 4 "$(T m_noeol)"
 mreset; printf '옛 인용 req1-a.txt (md5 없음)\r\n' > "$RQ/claude_iss1_nov24.txt"; req m_nscr "$MH"
