@@ -135,10 +135,7 @@ case "$TOOL_NAME" in
     #   - 명령 자리 MUT 명령 · 쓰기 redirect(>/>>/&>/&>>/>|) 대상 수집, /dev · fd(&) 대상은 무해 skip
     #   - 읽기 전용 명령(git show · log · diff …)은 MUT 도 쓰기 redirect 도 없으면 통과 — git 허용 목록은 두지 않는다
     #   - python 실패 시 IS_MUTATION 빈값 != "0" → 보수적 차단 (false negative 회피)
-    # mutation 대상 경로를 수집해 **전 대상이 면제 매칭일 때만 통과**.
-    #   - 미해석 토큰($VAR/명령치환 자리 $S)·`..` traversal·대상 미추출(dd·옵션만·trailing redirect)·파서 실패
-    #     = __UNRESOLVED__ → pwd 기준 차단 (fail-closed 불변)
-    #   - 출력 양식: 1행 = '1'/'0' (mutation 여부), 2행~ = 대상 경로 (또는 __UNRESOLVED__)
+    #   - 출력 양식: 1행 = '1'/'0' (mutation 여부), 2행~ = 대상 경로와 __UNRESOLVED__ 표시(대상 미추출 · 파서 실패)
     # command 추출도 그 파서 안에서 한다 (JSON 파싱 실패 · 파서 파일 부재 = 출력 공백 = 아래 IS_MUTATION != "0" → 차단, fail-closed 불변).
     # shellcheck disable=SC2086
     PARSE=$(printf '%s' "$PAYLOAD" | $_WT_TO "${_WT_PY:-python3}" "$(dirname "${BASH_SOURCE[0]}")/lib/bash-mutation-parse.py" 2>/dev/null)
@@ -147,27 +144,27 @@ case "$TOOL_NAME" in
     TARGETS=$(printf '%s\n' "$PARSE" | sed -n '2,$p')
     FILE_PATH=""
     CWD0=$(pwd | sed 's|\\|/|g')
-    # 대상을 전부 확인한다 — 하나라도 차단 대상이면 그 경로로 차단, 전부 면제 · git 밖이면 통과.
-    # 미해석/traversal 대상은 경로를 알 수 없어 cwd 기준 판정으로 넘기되, 남은 대상 확인은 계속한다.
+    # 대상을 전부 확인한다 — 하나라도 차단 대상이면 그 경로로 차단한다.
+    # 경로를 알 수 없는 대상(__UNRESOLVED__ · $VAR · 명령 치환 · `..`)이나 대상 0개면 남은 대상 확인을 마친 뒤 cwd 로 판정한다.
+    # 그 밖에 전부 면제 · git 작업 트리 밖이면 통과.
     _wt_unres=0
-    if [ -n "$TARGETS" ] && ! printf '%s\n' "$TARGETS" | grep -q '^__UNRESOLVED__$'; then
-      while IFS= read -r T; do
-        [ -z "$T" ] && continue
-        case "$T" in
-          *'$'*|*'`'*|*..*) _wt_unres=1; continue ;;
-        esac
-        case "$T" in "~") T="$HOME" ;; "~/"*) T="$HOME/${T#\~/}" ;; esac
-        T=$(printf '%s' "$T" | sed 's|\\|/|g')
-        case "$T" in
-          /*|[A-Za-z]:/*) : ;;
-          *) T="$CWD0/$T" ;;
-        esac
-        if _wt_target_blocks "$T"; then FILE_PATH="$T"; break; fi
-      done <<< "$TARGETS"
-      if [ -z "$FILE_PATH" ] && [ "$_wt_unres" = "0" ]; then
-        command -v log_event >/dev/null 2>&1 && log_event "worktree-enforce" "pass" "reason=bash-targets-exempt-or-outside-git"
-        exit 0
-      fi
+    [ -z "$TARGETS" ] && _wt_unres=1
+    while IFS= read -r T; do
+      [ -z "$T" ] && continue
+      case "$T" in
+        __UNRESOLVED__|*'$'*|*'`'*|*..*) _wt_unres=1; continue ;;
+      esac
+      case "$T" in "~") T="$HOME" ;; "~/"*) T="$HOME/${T#\~/}" ;; esac
+      T=$(printf '%s' "$T" | sed 's|\\|/|g')
+      case "$T" in
+        /*|[A-Za-z]:/*) : ;;
+        *) T="$CWD0/$T" ;;
+      esac
+      if _wt_target_blocks "$T"; then FILE_PATH="$T"; break; fi
+    done <<< "$TARGETS"
+    if [ -z "$FILE_PATH" ] && [ "$_wt_unres" = "0" ]; then
+      command -v log_event >/dev/null 2>&1 && log_event "worktree-enforce" "pass" "reason=bash-targets-exempt-or-outside-git"
+      exit 0
     fi
     [ -z "$FILE_PATH" ] && FILE_PATH="$CWD0"
     ;;
@@ -186,7 +183,7 @@ _wt_target_blocks "$FILE_PATH" || exit 0
 #       target ∈ git work-tree → 차단(worktree 강제) — cwd 위치와 무관.
 # SSOT: CLAUDE.md §4.3 (c-2)
 
-# Bash 모드: FILE_PATH = pwd 이므로 위 면제로 cwd 가 자동 처리된다.
+# Bash 모드: FILE_PATH = 차단 대상 또는(경로 미상 시) cwd 이므로 위 판정이 둘 다 처리한다.
 # (별도 cwd 보조 검사를 추가하면 Edit 모드 우회 통로가 된다 — 추가 금지)
 
 CWD=$(pwd 2>/dev/null | sed 's|\\|/|g')

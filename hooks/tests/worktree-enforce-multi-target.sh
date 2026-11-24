@@ -44,6 +44,10 @@ echo "== 차단 — fail-closed 유지 =="
 check "12 미해석 \$X 먼저 · 레포 뒤"           2 "$(run_bash "touch \$X/b $A/src/c")"
 check "13 대조 — 미해석만 · cwd git 밖은 기존대로 통과" 0 "$(run_bash "touch \$X/b $N/a")"
 
+check "14 레포 대상 + 대상 없는 rm -f"        2 "$(run_bash "touch $A/src/b; rm -f")"
+check "15 레포 대상 + dd of= (대상 미추출)"    2 "$(run_bash "touch $A/src/b; dd if=/dev/null of=x count=0")"
+check "16 대조 — git 밖 대상 + rm -f, cwd git 밖" 0 "$(run_bash "touch $N/a; rm -f")"
+
 echo
 echo "===== PASS $pass / FAIL $fail ====="
 [ "$fail" -eq 0 ]
