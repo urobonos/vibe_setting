@@ -12,6 +12,7 @@ if [ -n "$input" ]; then
   sid=$(echo "$input" | grep -o '"session_id":"[^"]*"' | head -1 | sed 's/"session_id":"//;s/"//')
   model_name=$(echo "$input" | grep -o '"display_name":"[^"]*"' | head -1 | sed 's/"display_name":"//;s/"//')
   model_id=$(echo "$input" | grep -o '"model":{[^}]*' | grep -o '"id":"[^"]*"' | head -1 | sed 's/"id":"//;s/"//;s/\[.*//')
+  effort_level=$(echo "$input" | grep -o '"effort":{[^}]*' | grep -o '"level":"[^"]*"' | head -1 | sed 's/"level":"//;s/"//')
 fi
 
 [ -z "$cwd" ] && cwd=$(pwd)
@@ -53,7 +54,7 @@ else
 fi
 
 usage=""
-[ -n "$model_name" ] && usage="${model_name}"
+[ -n "$model_name" ] && usage="${model_name}${effort_level:+(${effort_level})}"
 [ -n "$sid8" ] && usage="${usage:+${usage} / }${sid8}"
 # 7d/ctx(+ac) 퍼센트를 4~6자리 코드로 결합 (순서: 7d·ctx·ac, 각 2자리 0-패딩, 99 초과는 99 고정 — 예: 0745)
 if [ -n "$seven_day" ] || [ -n "$ctx" ]; then
