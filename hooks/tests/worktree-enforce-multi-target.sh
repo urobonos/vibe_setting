@@ -67,13 +67,32 @@ check "21 git 호출 5회 이하 (실측 ${n}회 · $(( $(date +%s) - t0 ))s 참
 echo "== 링크 — git 밖 경로가 레포를 가리킴 =="
 MSYS=winsymlinks:nativestrict ln -s "$A/src" "$N/sl" 2>/dev/null || echo "   (심볼릭 링크 생성 실패 — 개발자 모드/권한)"
 cmd //c mklink //J "$(cygpath -w "$N/jx")" "$(cygpath -w "$A/src")" >/dev/null 2>&1
-check "22 심볼릭 링크 안 (절대)"   2 "$(run_bash "touch $N/sl/s2")"
-check "23 심볼릭 링크 안 (cwd 상대)" 2 "$(run_bash "touch sl/s3")"
-check "24 정션 안"                2 "$(run_bash "touch $N/jx/j1")"
 run_edit() { printf '{"session_id":"wtmt-1","tool_name":"Edit","cwd":"%s","tool_input":{"file_path":"%s"}}' "$N" "$1" | (cd "$N" && bash "$HOOK") > "$TMP/o.txt" 2>&1; echo $?; }
-check "25 Edit 심볼릭 링크 안"      2 "$(run_edit "$N/sl/e.php")"
-check "26 Edit 정션 안 (C:/ 표기)"  2 "$(run_edit "$(cygpath -m "$N/jx/j.php")")"
+skip=0
+if [ -L "$N/sl" ]; then
+  check "22 심볼릭 링크 안 (절대)"   2 "$(run_bash "touch $N/sl/s2")"
+  check "23 심볼릭 링크 안 (cwd 상대)" 2 "$(run_bash "touch sl/s3")"
+  check "25 Edit 심볼릭 링크 안"      2 "$(run_edit "$N/sl/e.php")"
+else echo "   SKIP 22·23·25 — 심볼릭 링크를 만들지 못했다(개발자 모드/권한)"; skip=$((skip+3)); fi
+if [ -d "$N/jx" ]; then
+  check "24 정션 안"                2 "$(run_bash "touch $N/jx/j1")"
+  check "26 Edit 정션 안 (C:/ 표기)"  2 "$(run_edit "$(cygpath -m "$N/jx/j.php")")"
+else echo "   SKIP 24·26 — 정션을 만들지 못했다(Windows 밖)"; skip=$((skip+2)); fi
+
+if [ -L "$N/sl" ]; then
+  ( cd "$N" && MSYS=winsymlinks:nativestrict ln -s sl l2 2>/dev/null && MSYS=winsymlinks:nativestrict ln -s l2 l3 2>/dev/null )
+fi
+run_bash_in() { # $1 cwd / $2 명령
+  local cmd; cmd=$(python -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$2")
+  printf '{"session_id":"wtmt-1","tool_name":"Bash","cwd":"%s","tool_input":{"command":%s}}' "$1" "$cmd"   | (cd "$1" && bash "$HOOK") > "$TMP/o.txt" 2>&1; echo $?
+}
+if [ -L "$N/l3" ] && [ -d "$N/l3" ]; then
+  check "27 링크 체인 cwd · 명령 치환 대상"  2 "$(run_bash_in "$N/l3" 'touch $(echo zz)')"
+  check "28 링크 체인 cwd · 대상 미추출 dd"  2 "$(run_bash_in "$N/l3" 'dd if=/dev/null of=dd1 count=0')"
+  check "29 링크 체인 안 대상"             2 "$(run_bash "touch $N/l3/c1")"
+  check "30 Edit 링크 체인 안"             2 "$(run_edit "$N/l3/c.php")"
+else echo "   SKIP 27~30 — 링크 체인을 만들지 못했다"; skip=$((skip+4)); fi
 
 echo
-echo "===== PASS $pass / FAIL $fail ====="
+echo "===== PASS $pass / FAIL $fail / SKIP ${skip:-0} ====="
 [ "$fail" -eq 0 ]

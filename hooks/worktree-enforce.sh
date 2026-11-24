@@ -43,13 +43,16 @@ _wt_nd() {
   _wt_up "${1%/}"
   while [ ! -d "$_WT_ND" ] && [ "$_WT_ND" != "/" ] && [ "$_WT_ND" != "." ]; do _wt_up "$_WT_ND"; done
 }
-# d 또는 그 조상에 .git 이 있는가 — 없으면 git 도 작업 트리로 보지 않는다(GIT_DIR · GIT_WORK_TREE 미설정 시).
-# 링크(심볼릭 · 정션)를 거친 경로는 실제 경로로 풀고 올라간다 — git 은 실제 경로에서 레포를 찾는다.
+# 디렉토리의 실제 경로 (결과는 _WT_REAL) — 링크(심볼릭 · 정션 · 링크 체인)를 푼다. 못 풀면 그대로.
+# git 판정은 전부 이 경로로 한다: 링크 체인을 논리 경로로 `git -C` 하면 git 이 chdir 에 실패해 "레포 밖" 으로 보인다.
 # cd -P 는 내장이라 fork 가 없다. 판정 뒤 원래 위치로 돌아온다.
+_wt_real() {
+  local o="$PWD"
+  if cd -P -- "$1" 2>/dev/null; then _WT_REAL="$PWD"; cd -- "$o" 2>/dev/null; else _WT_REAL="$1"; fi
+}
+# 실제 경로 d 또는 그 조상에 .git 이 있는가 — 없으면 git 도 작업 트리로 보지 않는다(GIT_DIR · GIT_WORK_TREE 미설정 시).
 _wt_git_anc() {
-  local d="$1" o="$PWD"
-  cd -P -- "$d" 2>/dev/null || return 0   # 못 풀면 git 에 묻게 한다(fail-closed)
-  d="$PWD"; cd -- "$o" 2>/dev/null
+  local d="$1"
   while :; do
     [ -e "$d/.git" ] && return 0
     case "$d" in */*) d="${d%/*}" ;; *) return 1 ;; esac
@@ -60,7 +63,6 @@ _wt_git_anc() {
 # --- 경로 면제 판정 (path-pattern) — #10 check-ignore 는 git 이 필요해 _wt_target_blocks 가 묻는다 ---
 is_exempt_path() {
   local P="$1"
-  case "$P" in *..*) return 1 ;; esac   # traversal (docs/../skills 류) = 무조건 비면제 — Edit/Bash 양 모드 방어
   case "$P" in
     */worktrees/*)                   return 0 ;;
     */state/sessions/*.lock)         return 0 ;;
@@ -88,16 +90,25 @@ is_exempt_path() {
 #   ignored 중첩 레포 디렉토리를 그 레포 안에서 질의하면 비면제로 뒤집힌다 (CLAUDE.md §4.3(c-2)).
 # 조상에 .git 이 없으면 git 을 부르지 않는다 — 대상이 수십 개여도 훅 timeout(15초) 안에 끝나게.
 _wt_target_blocks() {
-  local P="$1" d ig
-  is_exempt_path "$P" && return 1
+  local P="$1" d r ig rp ex=1
+  # `..` (docs/../skills 류 traversal) 는 면제(경로 패턴 · #10)를 하나도 주지 않는다 — Edit/Bash 양 모드 방어
+  case "$P" in *..*) ex=0 ;; esac
+  [ "$ex" = 1 ] && is_exempt_path "$P" && return 1
   if [ -d "$P" ]; then d="$P"; else _wt_nd "$P"; d="$_WT_ND"; fi
-  if [ -d "$d" ]; then
-    { [ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}" ] && ! _wt_git_anc "$d"; } && return 1
-    git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+  [ -d "$d" ] || return 0
+  _wt_real "$d"; r="$_WT_REAL"
+  if [ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}" ]; then
+    _wt_git_anc "$r" || return 1
+    # .git 이 있는데 git 이 판정을 못 하면 차단한다(fail-closed) — 실패를 "레포 밖" 으로 읽지 않는다
+    git -C "$r" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
+  else
+    git -C "$r" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
   fi
-  if [ -d "$P" ]; then _wt_nd "$P"; ig="$_WT_ND"; else ig="$d"; fi
-  case "$P" in *..*) return 0 ;; esac   # `..` 는 #10 면제도 주지 않는다 (is_exempt_path 와 같은 규칙)
-  [ -d "$ig" ] && git -C "$ig" check-ignore -q -- "$P" 2>/dev/null && return 1
+  [ "$ex" = 1 ] || return 0
+  # #10: 대상의 실제 경로를 그 부모 디렉토리에서 묻는다 (디렉토리 대상은 자신이 아니라 부모 레포에서)
+  if [ -d "$P" ]; then _wt_up "$r"; ig="$_WT_ND"; rp="$r"
+  else ig="$r"; case "$P" in "$d"/*) rp="$r/${P#"$d"/}" ;; *) rp="$r/${P##*/}" ;; esac; fi
+  [ -d "$ig" ] && git -C "$ig" check-ignore -q -- "$rp" 2>/dev/null && return 1
   return 0
 }
 # tool_name 추출 — python3→python fallback + grep 백스톱 (fail-open 차단).
@@ -150,7 +161,7 @@ case "$TOOL_NAME" in
     CWD0=$(pwd | sed 's|\\|/|g')
     # 대상을 전부 확인한다 — 하나라도 차단 대상이면 그 경로로 차단한다.
     # 경로를 알 수 없는 대상(__UNRESOLVED__ · $VAR · 명령 치환)이나 대상 0개면 남은 대상 확인을 마친 뒤 cwd 로 판정한다.
-    # `..` 대상은 경로를 알 수 있다 — 면제는 안 주고(is_exempt_path) 실제 디렉토리로 풀어 판정한다.
+    # `..` 대상은 경로를 알 수 있다 — 면제(경로 패턴 · #10)는 안 주고 실제 디렉토리로 풀어 판정한다.
     # 그 밖에 전부 면제 · git 작업 트리 밖이면 통과.
     _wt_unres=0
     [ -z "$TARGETS" ] && _wt_unres=1
