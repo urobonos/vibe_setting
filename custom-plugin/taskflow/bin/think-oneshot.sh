@@ -124,16 +124,13 @@ on_sig() {
     wait "$CPID" 2>/dev/null
     k=$(cat "$run/claude.pid" 2>/dev/null); [ -n "$k" ] && kill -0 "$k" 2>/dev/null && kill_tree "$k"
   fi
+  PUB_GATED="" PUB_TOLD=""   # 게이트 결과는 믿지 않는다 — 그룹 신호면 검사 자식이 죽어 OWN · 판정이 비었을 수 있다
   if [ -n "$LOCKED" ] && [ -n "$run" ] && [ -n "${base:-}" ] && [ "$PUB_KEEP" != 1 ]; then
     restore "$run" "$base"; mark "$run" "signal $1"
   fi
   echo "!!! 신호로 중단 ($1)" >&2; exit "$1"
 }
 sig_arm() { trap 'on_sig 143' TERM; trap 'on_sig 130' INT; trap 'on_sig 129' HUP; }
-# 끊기면 기록이 사라지는 구간은 신호를 미뤘다가 구간 끝에서 처리한다(무시하면 호출부의 중단 요청이 사라진다)
-SIGQ=""
-sig_defer() { SIGQ=""; trap 'SIGQ=143' TERM; trap 'SIGQ=130' INT; trap 'SIGQ=129' HUP; }
-sig_resume() { sig_arm; [ -z "$SIGQ" ] || on_sig "$SIGQ"; }
 sig_arm
 
 ahead() { git -C "$REPO" rev-list --count "$BASE..$BR" 2>/dev/null || echo 0; }
@@ -252,10 +249,8 @@ pub_fixed() { printf '%s\n' "$PUB_BEFORE" | cut -c35- | grep -qxF "$1" && [ ! -f
 # 요청서 발행 게이트 — 모델이 끝나자마자, 어떤 종료 경로보다 먼저 돈다.
 # OWN 을 하나도 빼지 않고 검사해 문제 있는 것은 전부 격리한 뒤 거부한다. 이미 있던 근거 사본을 고쳤으면 거부하되,
 # 되돌릴 판이 없으니 비밀값이 든 경우에만 격리하고 아니면 그 자리에 둔다
-# 검사 ~ 거부 사유 출력은 신호를 미룬다 — 도중에 끊기면 격리 · 고친 기존 사본 사유가 출력 없이 사라진다
 pub_gate() {
   local p q r bad="" PUB_Q=""
-  sig_defer
   pub_own; PUB_GATED=1
   while IFS= read -r q; do
     [ -n "$q" ] || continue
@@ -275,7 +270,6 @@ pub_gate() {
   done
   PUB_TOLD=1   # 여기부터 기존 사본은 게이트가 격리했거나 거부 사유로 알린다
   [ -z "$bad" ] || { info; reject "$run" "$base" "요청서 $bad${PUB_Q:+ (격리: $run/quarantine/)}"; }
-  sig_resume
 }
 
 # 커밋하지 않고 끝나면(EXIT 트랩) 이 run 의 남은 발행분을 회수한다. 게이트 전(신호)이면 여기서 OWN 을 구한다.
@@ -295,6 +289,7 @@ pub_withdraw() {
     pub_pull "$p" withdrawn
   done
   [ -d "$run/withdrawn" ] && echo "--- 커밋하지 않아 이 run 의 발행분을 회수했다: $run/withdrawn/"
+  [ -d "$run/quarantine" ] && echo "--- 격리분: $run/quarantine/"
   return 0
 }
 
@@ -659,7 +654,7 @@ cmd_run() {
   msg=$(sed -nE 's/\r$//; s/^COMMIT:[[:space:]]*//p' "$run/RESULT.md" | head -1)
   p=$(commit_msg_problem "$msg"); [ -z "$p" ] || { info "$used"; reject "$run" "$base" "커밋 메시지: $p"; }
 
-  trap '' TERM INT HUP   # 커밋 ~ 기록은 끊기지 않게 — 커밋 뒤 PUB_KEEP 전에 끊기면 커밋된 run 의 발행분을 회수하게 된다
+  trap '' TERM INT HUP   # 커밋 ~ 기록은 끊기지 않게(무시 — 자식 git 도 지킨다. 이 뒤는 출력뿐이라 버려지는 신호의 몫이 없다) — 커밋 뒤 PUB_KEEP 전에 끊기면 커밋된 run 의 발행분을 회수하게 된다
   g commit -q -m "$msg" || { sig_arm; info "$used"; reject "$run" "$base" "git commit 실패"; }
   PUB_KEEP=1
   g rev-parse HEAD > "$LST/gated.sha"

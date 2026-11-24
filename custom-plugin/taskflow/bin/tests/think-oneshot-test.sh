@@ -112,6 +112,8 @@ case "$FAKE_ACT" in
   m_case)   rec 측정; echo chain > "$MD/chain.log"; pub "근거 REF/req9-none.txt md5 $REF_MD5"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_noeol)  rec 측정; echo chain > "$MD/chain.log"; printf '본문\n근거 ref/req1-a.txt' > "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_nscr)   rec 측정; echo chain > "$MD/chain.log"; printf '%s\r\n' "근거 ref/req1-a.txt md5 $REF_MD5" >> "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_slowgate) rec 측정; echo chain > "$MD/chain.log"; printf 'x zz@example.com\n' > "$RQ/ref/new.txt"
+            pub "근거 ref/new.txt md5 $(md5sum "$RQ/ref/new.txt" | cut -c1-32)"; : > "$FAKE_SLOW_MARK"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_bs)     rec 측정; echo chain > "$MD/chain.log"; pub 'C:\\x\\request\\ref\\req9-none.txt'; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_badmd5) rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_host)   rec 측정; echo chain > "$MD/chain.log"; pub "접속 10.1.2.3"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
@@ -306,9 +308,6 @@ check "msys_tree 직계만(자식 2)" 2 "$(cut -d' ' -f1 "$TMP/tree.txt")"; chec
   printf 'password = hunter2secret\n' > "$REQDIR/ref/req1-a.txt"; printf '근거 ref/req1-a.txt md5 x\n' > "$REQDIR/claude_x.txt"
   pub_own; PUB_GATED=1; pub_withdraw ) > "$TMP/gs.txt" 2>&1
 check "게이트 검사 도중 신호 — 비밀값 든 기존 사본 격리" yes "$([ -f "$TMP/gs/run/quarantine/ref/req1-a.txt" ] && [ ! -e "$TMP/gs/rq/ref/req1-a.txt" ] && echo yes)"
-( eval "$(sed -n '/^sig_arm()/p; /^sig_defer()/p; /^sig_resume()/p' "$SUT")"; on_sig() { echo "on_sig $1 뒤 $(cat "$TMP/sd.mark" 2>/dev/null)"; exit "$1"; }
-  sig_arm; sig_defer; kill -TERM $BASHPID; echo "구간 끝" > "$TMP/sd.mark"; sig_resume; echo "여기 오면 안 됨" ) > "$TMP/sd.txt" 2>&1
-check "미룬 신호는 구간을 끝낸 뒤 처리" "on_sig 143 뒤 구간 끝" "$(cat "$TMP/sd.txt")"
 mreset; req m_case "$MH"; check "대소문자 다른 인용(REF/) → 없는 사본 4" 4 "$(T m_case)"; check "m_case 사유" yes "$(has '근거 사본 없음: ref/req9-none.txt' "$TMP/out-m_case.txt")"
 mreset; req m_noeol "$MH"; check "끝 개행 없는 md5 없는 인용 → 4" 4 "$(T m_noeol)"
 mreset; printf '옛 인용 req1-a.txt (md5 없음)\r\n' > "$RQ/claude_iss1_nov24.txt"; req m_nscr "$MH"
@@ -340,6 +339,15 @@ for i in $(seq 1 60); do [ -s "$TMP/sleep.pid" ] && break; sleep 0.5; done
 kill -TERM "$sp"; wait "$sp"; check "기존 사본 수정 중 TERM → 143" 143 $?
 check "TERM 경로도 기존 사본 수정 알림" yes "$(has '고친 판이 남아 있다' "$TMP/out-m_sleepfix.txt")"; check "TERM 경로 고친 사본은 그 자리" c "$(cat "$RQ/ref/req1-a.txt")"
 printf 'a\n' > "$RQ/ref/req1-a.txt"
+printf '#!/bin/bash\n[ -e "${FAKE_SLOW_MARK:-/nonexistent}" ] && sleep 6\nexec /usr/bin/md5sum "$@"\n' > "$TMP/bin/md5sum"; chmod +x "$TMP/bin/md5sum"
+mreset; req m_slowgate "$MH"; rm -f "$TMP/slow.mark" "$TMP/gp.pid"
+( set -m; FAKE_ACT=m_slowgate FAKE_SLOW_MARK="$TMP/slow.mark" bash "$SUT" run "$TMP/req-m_slowgate.md" > "$TMP/out-m_slowgate.txt" 2>&1 & echo $! > "$TMP/gp.pid"; wait ) & gw=$!
+for i in $(seq 1 60); do [ -e "$TMP/slow.mark" ] && break; sleep 0.5; done; sleep 1.5
+kill -TERM -- -"$(cat "$TMP/gp.pid")" 2>/dev/null; wait "$gw"
+check "그룹 TERM(게이트 검사 중) → 요청서 남지 않음" no "$([ -e "$RQ/claude_iss1_nov24.txt" ] && echo yes || echo no)"
+check "그룹 TERM(게이트 검사 중) → 비밀값 사본 남지 않음" no "$([ -e "$RQ/ref/new.txt" ] && echo yes || echo no)"
+check "그룹 TERM 뒤 레인 잠금 해제" no "$([ -d "$TMP/state/.lock" ] && echo yes || echo no)"; check "그룹 TERM 뒤 깨끗" 0 "$(dirty)"
+rm -f "$TMP/slow.mark" "$TMP/bin/md5sum"
 req m_bad "MODE: measure\nMEASURE_DIR: $TMP/elsewhere"; check "MEASURE_DIR 범위 밖 → 1" 1 "$(T m_bad)"
 req p_doc "PUBLISH: claude_iss1_nov24.txt"; check "doc 모드 PUBLISH → 1" 1 "$(T p_doc)"
 
