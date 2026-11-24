@@ -31,8 +31,10 @@
   셸이 읽는 문자열 인자(bash -c '…' · eval '…') · 예약어 뒤 명령(do · then · else · if · while · { · ! · time 뒤의 rm —
   예약어가 명령 자리를 먹는다).
 변수는 같은 명령 안 단독 리터럴 절대경로 대입(조건 = literal_vars)만 그 뒤 대상에서 값으로 바꾼다.
-  그 밖의 `$VAR` 대상은 미해석으로 막는다(read · 조건부 대입 · 서브셸 · 자식 셸로 값이 달라질 수 있어 정적으로 믿지 않는다).
-잔여 오탐: cp · mv 의 원본 인자도 대상으로 센다.
+  그 밖의 `$VAR` 대상은 미해석으로 막는다(read · 조건부 대입 · 서브셸 · builtin · 산술로 값이 달라질 수 있어 정적으로 믿지 않는다).
+  잔여 누수: 환경에서 들여온 함수(BASH_FUNC_*)가 mkdir 같은 명령 이름을 덮어 변수를 바꾸는 꼴은 보지 않는다.
+잔여 오탐: cp · mv 의 원본 인자도 대상으로 센다. 변수 치환은 보수적이라 같은 명령에 작은따옴표 · SAFE 밖 builtin
+  (export · read · [ · test …) · 다른 `$` 전개가 하나라도 있으면 리터럴로 쓴 경로와 달리 막힌다.
 """
 import json
 import re
@@ -384,30 +386,46 @@ def flatten(s, shell=False):
 
 RESERVED = {'if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select',
             'do', 'done', 'function', '{', '}', '!', '[[', ']]'}
-# 부모 셸 변수를 이름 토큰 없이도 바꿀 수 있는 builtin — 명령 어디에든 있으면 전부 불신(간접 이름 $x · nameref · 래퍼 뒤 포함)
-NAME_WRITERS = {'declare', 'typeset', 'local', 'export', 'readonly', 'printf', 'read', 'mapfile', 'readarray',
-                'getopts', 'let', 'unset', 'builtin', 'command', 'trap', 'enable', 'alias', 'shopt', 'hash'} | SHELL_CMDS
-# 셸이 스스로 다시 쓰는 변수 — 대입 이름으로 믿지 않는다($_ = 매 명령 마지막 인자 · PWD/OLDPWD = cd · REPLY 등 = 이름 없는 read 류)
-SPECIAL_VARS = {'_', 'IFS', 'PWD', 'OLDPWD', 'REPLY', 'MAPFILE', 'OPTARG', 'OPTIND', 'DIRSTACK', 'SECONDS', 'RANDOM',
-                'SRANDOM', 'LINENO', 'HISTCMD', 'COLUMNS', 'LINES', 'PIPESTATUS', 'EPOCHSECONDS', 'EPOCHREALTIME',
-                'PPID', 'UID', 'EUID', 'SHLVL', 'GROUPS', 'FUNCNAME', 'HOSTNAME', 'HOSTTYPE', 'OSTYPE', 'MACHTYPE'}
+# bash 5.2 builtin 전체(compgen -b). 부모 셸 변수를 바꿀 수 있는 것이 섞여 있어, 아래 SAFE 밖의 이름이 토큰에 하나라도 있으면
+# 변수를 믿지 않는다 — 막을 것을 열거하면 `wait -p` 처럼 빠진 하나로 샌다. 허용 쪽을 열거한다.
+BUILTINS = {'.', ':', '[', 'alias', 'bg', 'bind', 'break', 'builtin', 'caller', 'cd', 'command', 'compgen', 'complete',
+            'compopt', 'continue', 'declare', 'dirs', 'disown', 'echo', 'enable', 'eval', 'exec', 'exit', 'export',
+            'false', 'fc', 'fg', 'getopts', 'hash', 'help', 'history', 'jobs', 'kill', 'let', 'local', 'logout',
+            'mapfile', 'popd', 'printf', 'pushd', 'pwd', 'read', 'readarray', 'readonly', 'return', 'set', 'shift',
+            'shopt', 'source', 'suspend', 'test', 'times', 'trap', 'true', 'type', 'typeset', 'ulimit', 'umask',
+            'unalias', 'unset', 'wait'}
+SAFE_BUILTINS = {':', 'true', 'false', 'echo', 'printf', 'pwd', 'cd', 'pushd', 'popd', 'dirs', 'exit', 'kill', 'umask',
+                 'type', 'times', 'ulimit'}   # 셸 변수는 SPECIAL_VARS 만 건드린다(printf 는 -v 없을 때만)
+# 셸이 스스로 다시 쓰거나(대입이 무시되거나) 하는 변수 — 대입 이름으로 믿지 않는다. BASH* 는 접두로 거른다
+SPECIAL_VARS = {'_', 'PWD', 'OLDPWD', 'DIRSTACK', 'SECONDS', 'RANDOM', 'SRANDOM', 'LINENO', 'HISTCMD', 'PIPESTATUS',
+                'EPOCHSECONDS', 'EPOCHREALTIME', 'PPID', 'UID', 'EUID', 'GROUPS', 'FUNCNAME', 'SHELLOPTS'}
 ASSIGN_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', re.S)
 VARREF_RE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])')
 MASKED_RE = '[' + ''.join(MASK.values()) + ']'
-# 원문에 있으면 전부 불신: 작은따옴표 · \$(셸에선 리터럴 $N 인데 토큰은 같아진다) · 치환·heredoc·산술(안쪽 대입이 바깥처럼 보이거나
-# 산술이 이름을 바꾼다) · 단순 ${NAME} 이 아닌 전개(${!x} · ${N:=} · ${a:$x=1}) · 배열 첨자(a[N=5] 산술) · IFS(단어 분리)
-DISTRUST_RE = re.compile(r"'|\\\$|`|\$\(|\$\[|<\(|>\(|<<|\(\(|\$\{(?![A-Za-z_]\w*\})|\w\[|IFS")
+# 원문에 있으면 전부 불신: 작은따옴표 · \$(셸에선 리터럴인데 토큰은 $N 과 같아진다) · 백틱 · 프로세스 치환 · heredoc ·
+# 산술 명령 · 배열 첨자/복합 대입(첨자가 산술로 평가돼 이름을 바꾼다) · IFS(따옴표 없는 $N 을 쪼갠다)
+DISTRUST_RE = re.compile(r"'|\\\$|`|<\(|>\(|<<|\(\(|\w\[|=\(|(?<![\w$])IFS(?!\w)")
+
+
+def _word_count(name, text):
+    return len(re.findall(r'(?<![\w$])(?<!\$\{)' + name + r'(?!\w)', text))
 
 
 def literal_vars(cmd, toks):
     """같은 명령 안에서 값이 하나로 확정되는 변수만 고른다 — {이름: (값, 대입 토큰 위치)}. 어긋나면 그 이름(또는 전부)을 믿지 않는다.
-    전부 불신: DISTRUST_RE · 제어 예약어(if … then 안 대입이 단독 대입처럼 보인다) · NAME_WRITERS 토큰.
+    전부 불신: DISTRUST_RE · 명령 첫 단어 자리 제어 예약어 · SAFE_BUILTINS 밖 builtin 토큰(printf 는 -v*) ·
+      믿는 이름의 $N · ${N} 을 지운 뒤에도 원문에 `$` 가 남음(빈 전개 끼우기 N${e}1 · 간접 $x · 특수 매개변수 $_ 를 한 규칙으로 거른다).
     이름별: 줄 머리 또는 `;` 바로 뒤 · 괄호 밖 · 다음 토큰이 `;` `&&` 끝인 단독 대입이고(env-prefix 제외),
-      값이 절대경로(~ 제외)이며 $ ` .. 공백 · glob · 가림 글자가 없고, SPECIAL_VARS 가 아니며,
-      원문에서 그 이름이 단어로 나오는 곳이 대입 1곳뿐이다(read N · x=N 간접 · R=N nameref · 재대입 · N+= 를 한 규칙으로 거른다)."""
+      값이 절대경로(~ 제외)이며 $ ` .. 공백 · glob · 가림 글자가 없고, SPECIAL_VARS · BASH* 가 아니며,
+      그 이름이 단어로 나오는 곳이 원문과 따옴표를 푼 토큰열 양쪽에서 대입 1곳뿐이다(read N · N""1 이어 붙이기 · 재대입 · nameref)."""
     try:
-        if DISTRUST_RE.search(cmd) or any(t in RESERVED or t in NAME_WRITERS for t in toks):
+        if DISTRUST_RE.search(cmd):
             return {}
+        for i, t in enumerate(toks):
+            head = i == 0 or toks[i - 1] in OPS      # 예약어는 명령 첫 단어에서만 예약어다(echo done 은 인자)
+            if (head and (t in RESERVED or t in ('time', 'coproc'))) or (t in BUILTINS and t not in SAFE_BUILTINS) \
+                    or (t.startswith('-v') and 'printf' in toks):
+                return {}
         cand = {}
         depth = 0
         at_cmd = True
@@ -421,13 +439,16 @@ def literal_vars(cmd, toks):
                 name, val = m.group(1), m.group(2)
                 nxt = toks[i + 1] if i + 1 < len(toks) else ';'
                 if ((i == 0 or toks[i - 1] == ';') and depth == 0 and nxt in (';', '&&')
-                        and is_abs(val) and not val.startswith('~') and name not in SPECIAL_VARS
+                        and is_abs(val) and not val.startswith('~')
+                        and name not in SPECIAL_VARS and not name.startswith('BASH')
                         and not re.search(r'[$`\s*?\[]|\.\.|' + MASKED_RE, val)):
                     cand[name] = (val, i)
                 continue                 # 대입 뒤도 명령 자리(env-prefix)
             at_cmd = False
-        return {k: v for k, v in cand.items()
-                if len(re.findall(r'(?<![\w$])(?<!\$\{)' + k + r'(?!\w)', cmd)) == 1}
+        joined = ' '.join(toks)
+        lv = {k: v for k, v in cand.items() if _word_count(k, cmd) == 1 and _word_count(k, joined) == 1}
+        rest = VARREF_RE.sub(lambda m: '' if (m.group(1) or m.group(2)) in lv else m.group(0), cmd)
+        return {} if '$' in rest else lv
     except Exception:
         return {}
 
