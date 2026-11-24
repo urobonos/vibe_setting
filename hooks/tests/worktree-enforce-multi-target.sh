@@ -48,6 +48,17 @@ check "14 레포 대상 + 대상 없는 rm -f"        2 "$(run_bash "touch $A/sr
 check "15 레포 대상 + dd of= (대상 미추출)"    2 "$(run_bash "touch $A/src/b; dd if=/dev/null of=x count=0")"
 check "16 대조 — git 밖 대상 + rm -f, cwd git 밖" 0 "$(run_bash "touch $N/a; rm -f")"
 
+check "17 상대 .. 로 레포 안 (cwd git 밖)"       2 "$(run_bash "touch ../repo-a/src/rel")"
+check "18 절대 N/.. 로 레포 안"              2 "$(run_bash "touch $N/../repo-a/src/abs")"
+check "19 대조 — .. 로 git 밖"               0 "$(run_bash "touch $N/../nogit/z")"
+
+echo "== 성능 — git 밖 대상 60개 + 레포 1개 (훅 timeout 15초) =="
+many=""; for i in $(seq 1 60); do mkdir -p "$N/d$i"; many="$many $N/d$i/f"; done
+t0=$(date +%s)
+check "20 다수 대상 뒤 레포"                  2 "$(run_bash "touch$many $A/src/last")"
+el=$(( $(date +%s) - t0 ))
+check "21 다수 대상 10초 이내 (실측 ${el}s)"   1 "$([ "$el" -lt 10 ] && echo 1 || echo 0)"
+
 echo
 echo "===== PASS $pass / FAIL $fail ====="
 [ "$fail" -eq 0 ]

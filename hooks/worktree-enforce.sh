@@ -45,9 +45,23 @@ _wt_nearest_dir() {
   done
   printf '%s' "$d"
 }
+# 같은 판정을 fork 없이 — 결과는 _WT_ND. 대상이 수십 개일 때 대상마다 subshell·dirname 을 띄우지 않으려고 둔다.
+_wt_up() { case "$1" in */*) _WT_ND="${1%/*}"; [ -z "$_WT_ND" ] && _WT_ND=/ ;; *) _WT_ND=. ;; esac; }
+_wt_nd() {
+  _wt_up "${1%/}"
+  while [ ! -d "$_WT_ND" ] && [ "$_WT_ND" != "/" ] && [ "$_WT_ND" != "." ]; do _wt_up "$_WT_ND"; done
+}
+# d 또는 그 조상에 .git 이 있는가 — 없으면 git 도 작업 트리로 보지 않는다(GIT_DIR · GIT_WORK_TREE 미설정 시).
+_wt_git_anc() {
+  local d="$1"
+  while :; do
+    [ -e "$d/.git" ] && return 0
+    case "$d" in */*) d="${d%/*}" ;; *) return 1 ;; esac
+    [ -z "$d" ] && { [ -e "/.git" ]; return; }
+  done
+}
 
-# --- 면제 판정 단일 함수 (14 path-pattern + #10 check-ignore) ---
-# Edit/Write 모드와 Bash 모드 target 검사가 공유하는 단일 SSOT.
+# --- 경로 면제 판정 (path-pattern) — #10 check-ignore 는 git 이 필요해 _wt_target_blocks 가 묻는다 ---
 is_exempt_path() {
   local P="$1"
   case "$P" in *..*) return 1 ;; esac   # traversal (docs/../skills 류) = 무조건 비면제 — Edit/Bash 양 모드 방어
@@ -67,33 +81,32 @@ is_exempt_path() {
     */.claude/custom-plugin/*)       return 0 ;;  # #15
     C:/Works/infra/*|/c/Works/infra/*) return 0 ;;  # #8
   esac
-  # #10: untracked+ignored 로컬 전용 파일 — worktree 에 존재하지 않아 격리 불가능.
-  #
-  # 판정 기준은 **target 의 레포**다. cwd 기준으로 돌리면 cwd 와 target 이
-  # 서로 다른 레포일 때 `check-ignore` 가 "outside repository" 로 조회 자체를 실패하고,
-  # 실제로는 ignored 인 파일이 비면제로 떨어져 차단된다.
-  # CLAUDE.md §4.3(c-2) "cwd 위치는 판정에 쓰지 않는다" 기준.
-  local _ig_dir; _ig_dir=$(_wt_nearest_dir "$P")
-  if [ -d "$_ig_dir" ] \
-     && git -C "$_ig_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-     && git -C "$_ig_dir" check-ignore -q -- "$P" 2>/dev/null; then
-    return 0
-  fi
   return 1
 }
 
 # 대상 1개 차단 판정 (0 = 차단) — Edit 모드와 Bash 모드 전 대상이 같은 판정을 쓴다.
-# 면제 매칭 또는 git 작업 트리 밖이면 통과. 판정 디렉토리가 없으면 차단(fail-closed).
+# 통과: 경로 면제 · git 작업 트리 밖 · #10 untracked+ignored(worktree 에 없어 격리 불가). 판정 디렉토리가 없으면 차단(fail-closed).
 # 대상이 디렉토리면 그 자체로 판정한다: Bash 모드는 대상 미해석 시 cwd(디렉토리)를 넘기는데,
 #   dirname 부터 벗기면 cwd=레포 루트에서 부모(레포 밖)를 보고 통과한다.
-#   #10 check-ignore 는 dirname 기준을 유지한다 — ignored 중첩 레포 디렉토리를 그 레포 안에서 질의하면 비면제로 뒤집힌다.
+# #10 은 target 의 레포에서 dirname 기준으로 묻는다 — cwd 레포로 물으면 다른 레포 target 은 "outside repository" 로 실패하고,
+#   ignored 중첩 레포 디렉토리를 그 레포 안에서 질의하면 비면제로 뒤집힌다 (CLAUDE.md §4.3(c-2)).
+# 대상이 수십 개여도 훅 timeout(15초)을 넘지 않게: 경로 계산은 fork 없이(_wt_nd), 조상에 .git 이 없으면 git 을 부르지 않고,
+#   git 밖으로 판정된 디렉토리는 _WT_NOGIT 에 기억한다.
+declare -A _WT_NOGIT=()
 _wt_target_blocks() {
-  local P="$1" d
+  local P="$1" d ig
   is_exempt_path "$P" && return 1
-  if [ -d "$P" ]; then d="$P"; else d=$(_wt_nearest_dir "$P"); fi
-  if [ -d "$d" ] && ! git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    return 1
+  if [ -d "$P" ]; then d="$P"; else _wt_nd "$P"; d="$_WT_ND"; fi
+  [ -n "${_WT_NOGIT[$d]:-}" ] && return 1
+  if [ -d "$d" ]; then
+    if { [ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}" ] && ! _wt_git_anc "$d"; }        || ! git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      _WT_NOGIT[$d]=1
+      return 1
+    fi
   fi
+  if [ -d "$P" ]; then _wt_nd "$P"; ig="$_WT_ND"; else ig="$d"; fi
+  [ -d "$ig" ] && git -C "$ig" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    && git -C "$ig" check-ignore -q -- "$P" 2>/dev/null && return 1
   return 0
 }
 # tool_name 추출 — python3→python fallback + grep 백스톱 (fail-open 차단).
@@ -145,17 +158,18 @@ case "$TOOL_NAME" in
     FILE_PATH=""
     CWD0=$(pwd | sed 's|\\|/|g')
     # 대상을 전부 확인한다 — 하나라도 차단 대상이면 그 경로로 차단한다.
-    # 경로를 알 수 없는 대상(__UNRESOLVED__ · $VAR · 명령 치환 · `..`)이나 대상 0개면 남은 대상 확인을 마친 뒤 cwd 로 판정한다.
+    # 경로를 알 수 없는 대상(__UNRESOLVED__ · $VAR · 명령 치환)이나 대상 0개면 남은 대상 확인을 마친 뒤 cwd 로 판정한다.
+    # `..` 대상은 경로를 알 수 있다 — 면제는 안 주고(is_exempt_path) 실제 디렉토리로 풀어 판정한다.
     # 그 밖에 전부 면제 · git 작업 트리 밖이면 통과.
     _wt_unres=0
     [ -z "$TARGETS" ] && _wt_unres=1
     while IFS= read -r T; do
       [ -z "$T" ] && continue
       case "$T" in
-        __UNRESOLVED__|*'$'*|*'`'*|*..*) _wt_unres=1; continue ;;
+        __UNRESOLVED__|*'$'*|*'`'*) _wt_unres=1; continue ;;
       esac
       case "$T" in "~") T="$HOME" ;; "~/"*) T="$HOME/${T#\~/}" ;; esac
-      T=$(printf '%s' "$T" | sed 's|\\|/|g')
+      T="${T//\\//}"
       case "$T" in
         /*|[A-Za-z]:/*) : ;;
         *) T="$CWD0/$T" ;;
