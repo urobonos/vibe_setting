@@ -50,7 +50,7 @@
 - 2026-11-24: **measure 모드 · 레인 6 병렬 · settle 은 ff 대상까지** (사용자 결정 「5 ok」 HUB 전달 · 사용자 지시 「헤드리스 레인 6개까지」 THINK 전달 · THINK 정정 「develop ff 는 OPS」).
   - **measure**: 요청 머리 `MODE: measure` · `MEASURE_DIR` · `PUBLISH`.
     - 측정 폴더 · 요청서 폴더 · 측정 트리 루트를 add-dir 로 연다.
-    - 요청서 발행 게이트는 모델 종료 직후, 어떤 종료 경로보다 먼저 돈다. 대상은 바뀐 PUBLISH 파일과 그 파일이 인용한 바뀐 ref/ 사본 전부다. 이메일 · 키 · 127.0.0.1 밖 호스트 · amazonaws/ncloud 를 보고, 본문의 ref/ 경로와 `req<번호>…txt` 이름(ref/ 접두가 없어도)은 request/ref/ 에 있어야 한다. 사본을 인용한 줄(어느 꼴이든)은 사본 1개 + md5 1~2개(CRLF · LF 값)이고, 그중 하나가 맞아야 한다. 이미 있던 근거 사본을 고치면 거부한다(md5 로 고정 — 되돌릴 판이 없어 비밀값이 든 경우에만 격리). 인용 추출은 백슬래시를 / 로 본다(백슬래시 경로도 인용, PHP 네임스페이스는 통과). 인용 검사는 run 이 더한 줄만 본다 — 이미 있던 요청서를 이어 쓸 때 md5 없던 옛 줄로 거부하지 않는다. 문제 있는 파일은 전부 run 폴더 quarantine/ 으로 옮기고 이전본을 되돌린다.
+    - 요청서 발행 게이트는 모델 종료 직후, 어떤 종료 경로보다 먼저 돈다. 대상은 바뀐 PUBLISH 파일과 그 파일이 인용한 바뀐 ref/ 사본 전부다. 이메일 · 키 · 127.0.0.1 밖 호스트 · amazonaws/ncloud 를 보고, 본문의 ref/ 경로와 `req<번호>…txt` 이름(ref/ 접두가 없어도)은 request/ref/ 에 있어야 한다. 사본을 인용한 줄(어느 꼴이든)은 사본 1개 + md5 1~2개(CRLF · LF 값)이고, 그중 하나가 맞아야 한다. 이미 있던 근거 사본을 고치면 거부한다(md5 로 고정 — 되돌릴 판이 없어 비밀값이 든 경우에만 격리). 인용 추출은 백슬래시를 / 로 보고 대소문자를 가리지 않는다(백슬래시 · REF/ 꼴도 인용, PHP 네임스페이스는 통과). 끝 개행 없는 마지막 줄도 검사한다. 인용 검사는 run 이 더한 줄만 본다 — 이미 있던 요청서를 이어 쓸 때 md5 없던 옛 줄로 거부하지 않는다. 문제 있는 파일은 전부 run 폴더 quarantine/ 으로 옮기고 이전본을 되돌린다.
     - 커밋하지 않는 모든 종료(거부 4 · 반환 3 · 측정불일치 6 · 시간 초과 · 429 5 · TERM/INT/HUP)에서는 EXIT 트랩이 남은 발행분을 withdrawn/ 으로 회수한다. 신호면 모델 트리를 먼저 끝내고 커밋 전이면 레인 worktree 를 되돌린다(claude 는 백그라운드 + wait 로 띄워 트랩이 바로 돈다). 커밋 ~ gated.sha 기록 구간은 신호를 막는다.
     - 프롬프트: php 부하 게이트는 프로세스 수가 아니라 「20초 사이 CPU 시간이 늘어난 php 2개 이상이면 대기」.
     - 완료 판정에는 `## 측정값` 절의 develop 조상 setup SHA 와 chain.log 가 있어야 한다.
@@ -65,7 +65,7 @@
   - 종료 코드 6(측정불일치) · 8(빈 레인 없음 — 미반영 커밋 레인뿐이면 바로 · 대상 겹침 대기 초과) · 129/130/143(신호)을 추가했다. 429 는 재시도 없이 5 다.
   - **비호환**: doc 모드도 `NEW_ISS` 머리 없이는 새 ISS 를 등재하지 않는다.
   - 동반: `bin/lib/claude-run.sh` 에 `msys_tree` · `kill_tree` 를 두고 시간 초과 트랩과 code-loop `regression_run` 이 함께 쓴다 — taskkill 트리에서 빠지는 MSYS 자손(백그라운드 sleep 실측)을 /proc ppid 표로 따라가 KILL 한다. `CLAUDE_RUN_CTL=<접두>` 를 주면 claude PID 를 `<접두>.pid` 에 쓰고 `<접두>.stop` 이 있으면 스스로 끝낸다 — 기동 직후 신호에서 모델이 고아로 남던 경합(0.1초 안 신호 12회 중 7회) 차단, 수정 후 34회 중 0회.
-  - 회귀 = `bin/tests/think-oneshot-test.sh` 229건(autocrlf + CRLF 재생성 settle 포함).
+  - 회귀 = `bin/tests/think-oneshot-test.sh` 236건(autocrlf + CRLF 재생성 settle 포함).
 
 - 2026-11-18: **신설 — THINK 헤드리스 1단계 시범** (사용자 결정, HUB 전달 「좁은 1단계만 지금 시범」). 결정·결과 기록과 ISS 등재 요청 1건을 `claude -p` 1회(opus·xhigh 고정)로 처리한다. 모델은 전용 worktree `wip/think-oneshot` 에서 문서만 고치고, 커밋 규칙(모델 커밋 금지·허용 경로·domain-map 행·ISS-LIST 재생성 `--check`·PII 가드·Docblock·develop 조상 SHA·`docs(wbs): ` 72자·run ID·서명 줄 금지)은 셸 게이트가 강제한다. develop 반영은 `settle` 로 분리했다 — 측정 창 상태는 메시지로만 오므로 HUB 가 부른다. 근거 실측: THINK 요청 201건 중 순수 판정 약 10%, 첫 회신 중앙값 8.7분. 동반: `claude_with_timeout` 을 `bin/lib/claude-run.sh` 로 옮겨 code-loop 와 공유. 회귀 = `bin/tests/think-oneshot-test.sh`
 

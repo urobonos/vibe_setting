@@ -109,6 +109,9 @@ case "$FAKE_ACT" in
   m_sleepok) pub "정상 본문"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
   m_sleepfix) printf 'c\n' > "$RQ/ref/req1-a.txt"; pub "근거 ref/req1-a.txt md5 x"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
   m_ns)     rec 측정; echo chain > "$MD/chain.log"; printf '%s\n' "근거 ref/req1-a.txt md5 $REF_MD5" 'Api\\Member\\X 확인' >> "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_case)   rec 측정; echo chain > "$MD/chain.log"; pub "근거 REF/req9-none.txt md5 $REF_MD5"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_noeol)  rec 측정; echo chain > "$MD/chain.log"; printf '본문\n근거 ref/req1-a.txt' > "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_nscr)   rec 측정; echo chain > "$MD/chain.log"; printf '%s\r\n' "근거 ref/req1-a.txt md5 $REF_MD5" >> "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_bs)     rec 측정; echo chain > "$MD/chain.log"; pub 'C:\\x\\request\\ref\\req9-none.txt'; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_badmd5) rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_host)   rec 측정; echo chain > "$MD/chain.log"; pub "접속 10.1.2.3"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
@@ -294,13 +297,20 @@ mreset; req m_req "$MH"; check "ref/ 없는 사본 이름 인용(있음) → 0" 
 mreset; req m_reqnomd5 "$MH"; check "사본 이름만 · md5 없음 → 4" 4 "$(T m_reqnomd5)"; check "m_reqnomd5 사유" yes "$(has 'md5 1~2개' "$TMP/out-m_reqnomd5.txt")"
 mreset; req m_reqmiss "$MH"; check "ref/ 없는 사본 이름 인용(없음) → 4" 4 "$(T m_reqmiss)"
 check "m_reqmiss 사유" yes "$(has '근거 사본 없음: ref/req1-zz.txt' "$TMP/out-m_reqmiss.txt")"; check "m_reqmiss 격리" yes "$(inq claude_iss1_nov24.txt)"
+( . "$(dirname "$SUT")/lib/claude-run.sh"; ( ( sleep 20 & sleep 20 & wait ) & ( sleep 20 & wait ) & wait ) & pp=$!; sleep 1
+  n1=$(msys_tree $pp 1 | wc -w); na=$(msys_tree $pp | wc -w); kill_tree $pp; echo "$n1 $na" ) > "$TMP/tree.txt" 2>&1
+check "msys_tree 직계만(자식 2)" 2 "$(cut -d' ' -f1 "$TMP/tree.txt")"; check "msys_tree 전체(자식 2 + 손자 3)" 5 "$(cut -d' ' -f2 "$TMP/tree.txt")"
+mreset; req m_case "$MH"; check "대소문자 다른 인용(REF/) → 없는 사본 4" 4 "$(T m_case)"; check "m_case 사유" yes "$(has '근거 사본 없음: ref/req9-none.txt' "$TMP/out-m_case.txt")"
+mreset; req m_noeol "$MH"; check "끝 개행 없는 md5 없는 인용 → 4" 4 "$(T m_noeol)"
+mreset; printf '옛 인용 req1-a.txt (md5 없음)\r\n' > "$RQ/claude_iss1_nov24.txt"; req m_nscr "$MH"
+check "CRLF 요청서 이어 쓰기 · 옛 줄 md5 없음 → 0" 0 "$(T m_nscr)"; bash "$SUT" discard --yes > /dev/null 2>&1
 mreset; req m_bs "$MH"; check "백슬래시 경로도 인용 → 없는 사본 4" 4 "$(T m_bs)"; check "m_bs 사유" yes "$(has '근거 사본 없음: ref/req9-none.txt' "$TMP/out-m_bs.txt")"
 mreset; printf '옛 인용 req1-a.txt (md5 없음)\n' > "$RQ/claude_iss1_nov24.txt"; req m_ns "$MH"
 check "네임스페이스 백슬래시 · 옛 줄 md5 없는 인용 → 0" 0 "$(T m_ns)"; bash "$SUT" discard --yes > /dev/null 2>&1
 mreset; req m_md5two "$MH"; check "md5 2개 중 하나 맞음 → 0" 0 "$(T m_md5two)"; bash "$SUT" discard --yes > /dev/null 2>&1
 mreset; req m_md5three "$MH"; check "md5 3개 → 4" 4 "$(T m_md5three)"
 mreset; req m_reffix "$MH"; check "이미 있던 근거 사본 수정 → 4" 4 "$(T m_reffix)"
-check "m_reffix 사유" yes "$(has '이미 있던 근거 사본을 고쳤다' "$TMP/out-m_reffix.txt")"; check "m_reffix 는 격리 문구 없음" no "$(has '격리:' "$TMP/out-m_reffix.txt")"
+check "m_reffix 사유" yes "$(has '이미 있던 근거 사본을 고쳤다' "$TMP/out-m_reffix.txt")"; check "m_reffix 알림 1회" 1 "$(grep -c '고친 판이 남아 있다' "$TMP/out-m_reffix.txt")"; check "m_reffix 는 격리 문구 없음" no "$(has '격리:' "$TMP/out-m_reffix.txt")"
 check "고친 기존 사본은 그 자리(지우지 않음)" b "$(cat "$RQ/ref/req1-a.txt")"; check "m_reffix 요청서 회수" yes "$(inw claude_iss1_nov24.txt)"
 printf 'a\n' > "$RQ/ref/req1-a.txt"
 mreset; rm -f "$TMP/sleep.pid"; req m_sleep "$MH"

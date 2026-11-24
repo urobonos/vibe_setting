@@ -26,10 +26,10 @@ claude_with_timeout() {
 
 # $1 의 MSYS 자손 PID — /proc ppid 표를 한 번 읽어(builtin read, fork 없음) 따라간다. $2=1 이면 직계 자식만
 msys_tree() {
-  local f x q="$1" out="" n; local -A ch=()
+  local f x q="$1" one="${2:-}" out="" n; local -A ch=()
   for f in /proc/[0-9]*/ppid; do { read -r x < "$f"; } 2>/dev/null && { n="${f%/ppid}"; ch[$x]+=" ${n#/proc/}"; }; done
   while [ -n "$q" ]; do set -- $q; q=""; for x; do for n in ${ch[$x]:-}; do out="$out $n"; q="$q $n"; done; done
-    [ "${2:-}" = 1 ] && break; done
+    [ "$one" = 1 ] && break; done
   echo $out
 }
 

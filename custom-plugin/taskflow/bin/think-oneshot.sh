@@ -183,10 +183,10 @@ pub_content() { # $1 = 파일
   [ -z "$h" ] || { echo "호스트 $h (127.0.0.1 밖)"; return; }
   grep -qiE 'amazonaws\.com|ncloud|ntruss' "$f" && { echo "외부 호스트(amazonaws · ncloud)"; return; }
 }
-ref_paths() { grep -oE '(^|[^A-Za-z0-9_])ref/[A-Za-z0-9._/-]+' | sed -E 's#^[^r]*ref/#ref/#' | sort -u; }   # stdin 의 ref/ 경로
+ref_paths() { grep -oiE '(^|[^A-Za-z0-9_])ref/[A-Za-z0-9._/-]+' | sed -E 's#^[^A-Za-z0-9_]?[Rr][Ee][Ff]/#ref/#' | sort -u; }   # stdin 의 ref/ 경로(대소문자 무시)
 # stdin 의 사본 이름 토큰(req<번호>…txt) → ref/<이름>. ref/ 접두 없이 써도 사본은 request/ref/ 에 그 이름으로 있어야 한다
 # (경로의 일부로 붙은 것은 ref_paths 가 본다)
-req_names() { grep -oE '(^|[^A-Za-z0-9_./\\-])req[0-9]+[A-Za-z0-9._-]*\.txt' | grep -oE 'req[0-9]+[A-Za-z0-9._-]*\.txt' | sed 's#^#ref/#' | sort -u; }
+req_names() { grep -oiE '(^|[^A-Za-z0-9_./\\-])req[0-9]+[A-Za-z0-9._-]*\.txt' | grep -oiE 'req[0-9]+[A-Za-z0-9._-]*\.txt' | sed 's#^#ref/#' | sort -u; }
 cite_paths() { local s; s=$(tr -s '\\/' '//'); { printf '%s\n' "$s" | ref_paths; printf '%s\n' "$s" | req_names; } | grep . | sort -u; }
 
 # 요청서 1개 검사 — 내용 + 근거 사본 인용. 문제 없으면 빈 출력
@@ -196,11 +196,11 @@ cite_paths() { local s; s=$(tr -s '\\/' '//'); { printf '%s\n' "$s" | ref_paths;
 pub_problem() { # $1 = 파일 / $2 = run 전 판(없으면 전체가 새 줄)
   local f="$1" old="${2:-}" ln p want got q
   p=$(pub_content "$f"); [ -z "$p" ] || { echo "$p"; return; }
-  local cue='ref[/\\]|req[0-9]'   # 인용 후보가 아닌 줄은 fork 없이 건너뛴다(줄마다 fork 면 Cygwin 에서 파일당 수십 초)
-  while IFS= read -r ln; do
+  local cue='[Rr][Ee][Ff][/\\]|[Rr][Ee][Qq][0-9]'   # 인용 후보가 아닌 줄은 fork 없이 건너뛴다(줄마다 fork 면 Cygwin 에서 파일당 수십 초)
+  while IFS= read -r ln || [ -n "$ln" ]; do
     [[ "$ln" =~ $cue ]] || continue
-    [ -f "$old" ] && grep -qxF -- "$ln" "$old" && continue
     ln="${ln%$'\r'}"
+    [ -f "$old" ] && grep -qxF -- "$ln" "$old" && continue
     p=$(printf '%s\n' "$ln" | cite_paths); [ -n "$p" ] || continue
     for q in $p; do
       case "$q" in *..*) echo "근거 사본 경로에 .. : $q"; return ;; esac
@@ -233,7 +233,8 @@ pub_own() {
   for p in $PUBLISH; do printf '%s\n' "$PUB_CHANGED" | grep -qxF "$p" && OWN="$OWN $p"; done
   for p in $OWN; do
     for q in $(cite_paths < "$REQDIR/$p"); do
-      printf '%s\n' "$PUB_CHANGED" | grep -qxF "$q" || continue
+      # 대소문자 무시 비교는 awk — MSYS grep 은 -i -F -x 조합에서 abort(134)한다
+      q=$(printf '%s\n' "$PUB_CHANGED" | awk -v q="$q" 'tolower($0) == tolower(q) { print; exit }'); [ -n "$q" ] || continue
       case " $OWN " in *" $q "*) ;; *) OWN="$OWN $q" ;; esac
     done
   done
@@ -277,6 +278,7 @@ pub_withdraw() {
   for p in $OWN; do
     [ -e "$REQDIR/$p" ] || continue
     if pub_fixed "$p"; then
+      [ -n "$PUB_GATED" ] && continue   # 게이트를 탔으면 게이트가 이미 격리하거나 알렸다 — 여기는 게이트 전(신호) 경로만
       if [ -n "$(pub_content "$REQDIR/$p")" ]; then pub_pull "$p" quarantine; echo "!!! 이미 있던 근거 사본을 고쳤고 비밀값이 있어 격리했다: $run/quarantine/$p"
       else echo "!!! 이미 있던 근거 사본을 고쳤다 — $REQDIR/$p 에 고친 판이 남아 있다(이전본 없음)"; fi
       continue
