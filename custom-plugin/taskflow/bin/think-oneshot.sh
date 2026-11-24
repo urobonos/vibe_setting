@@ -3,7 +3,7 @@
 #
 # 범위:
 #   doc 모드(기본) — 결정·결과 기록과 ISS 등재 (2026-11-18 사용자 결정, HUB 전달).
-#   measure 모드   — 위에 더해 측정(phpunit·phpstan 등)과 요청서 발행 (2026-11-24 사용자 결정 「5 ok」).
+#   measure 모드   — 위에 더해 측정(phpunit·phpstan 등)과 요청서 발행.
 #   재판정·결정 올리기는 대화형 THINK 가 그대로 맡는다.
 #
 # 왜 셸이 커밋하나:
@@ -14,9 +14,14 @@
 #   정착 측정 창이 열려 있으면 develop 에 문서 커밋을 넣지 않는다. 창 상태는 메시지로만 오므로
 #   run 은 레인 브랜치에 커밋까지만 하고, settle 은 창이 닫힌 걸 아는 쪽이 부른다. develop ff 자체는 OPS 가 한다.
 #
-# 레인 (2026-11-24 사용자 지시 「헤드리스 레인 6개까지」):
+# 레인 (최대 THINK_ONESHOT_LANES):
 #   레인 1 = $WT (wip/think-oneshot), 레인 N = $WT-N (wip/think-oneshot-N). 레인마다 잠금 1개.
 #   레인 선택 · 대상 겹침 검사 · ISS 번호 예약 · settle rebase 는 전역 잠금 하나 안에서 직렬로 한다.
+#   대상 겹침은 실행 중인 레인과 develop 에 아직 안 들어간 레인 둘 다와 본다.
+#
+# 요청서 발행 (measure):
+#   모델이 끝나자마자 이 run 이 바꾼 PUBLISH 파일과 그 파일이 인용한 ref/ 사본을 검사한다. 문제 있는 것은 격리하고
+#   이전본을 되돌린다. 커밋하지 않고 끝나는 모든 경로(거부 · 반환 · 측정불일치 · 시간 초과)에서는 남은 발행분도 회수한다.
 #
 # 사용:
 #   think-oneshot.sh init [--lane N]              레인 worktree 준비 (레인마다 1회)
@@ -31,7 +36,8 @@
 #   MEASURE_DIR: <경로>            measure 모드 필수 — $VERIFY_ROOT/<한 단계>, 안에 setup.sh
 #   TARGETS: ISS-1299, ISS-1377    다른 레인과 겹치면 기다린다. 없으면 직렬(다른 레인이 하나라도 돌면 기다린다)
 #   NEW_ISS: <개수>                새 ISS 등재 수 — 번호를 전역 예약해 프롬프트에 넣는다. 없으면 새 ISS 금지
-#   PUBLISH: <이름>[, <이름>]      measure 모드에서 발행할 요청서 (docs/wbs/issue/request/ 아래)
+#   PUBLISH: <이름>[, <이름>]      measure 모드에서 발행할 요청서 (docs/wbs/issue/request/ 아래).
+#                                  근거 사본 인용은 한 줄에 「ref/<파일> … md5 <32자리>」 하나씩
 #
 # 종료 코드: 0 성공 / 1 사용·준비 오류 / 3 모델이 범위 밖으로 반환 / 4 게이트 거부(커밋 안 함)
 #           5 모델 실행 실패·시간 초과·레이트 리밋 / 6 측정불일치(커밋 안 함) / 7 settle 보류
@@ -67,17 +73,18 @@ DMAP=docs/wbs/tools/iss-domain-map.tsv
 PUB_RE='^claude_iss[0-9]+_[a-z]{3}[0-9]{2}\.txt$'
 
 PY=$(command -v python 2>/dev/null || command -v python3 2>/dev/null || true)
-LANE="" LWT="" BR="" LST="" LOCKED="" GM="" run=""
+LANE="" LWT="" BR="" LST="" LOCKED="" GM="" run="" OWN="" PUB_ARMED="" PUB_KEEP="" PUB_BEFORE=""
 
 # ── 레인 ─────────────────────────────────────────────────────────────────
+lane_br() { if [ "$1" = 1 ]; then echo wip/think-oneshot; else echo "wip/think-oneshot-$1"; fi; }
+lane_st() { if [ "$1" = 1 ]; then echo "$STATE"; else echo "$STATE/lane-$1"; fi; }
 set_lane() { # $1 = 레인 번호
-  LANE="$1"
-  if [ "$1" = 1 ]; then LWT="$WT"; BR="wip/think-oneshot"; LST="$STATE"
-  else LWT="$WT-$1"; BR="wip/think-oneshot-$1"; LST="$STATE/lane-$1"; fi
+  LANE="$1"; BR=$(lane_br "$1"); LST=$(lane_st "$1")
+  if [ "$1" = 1 ]; then LWT="$WT"; else LWT="$WT-$1"; fi
 }
 lane_ok() { case "$1" in [1-9]|[1-9][0-9]) [ "$1" -le "$LANES" ] ;; *) return 1 ;; esac; }
 
-die() { echo "!!! $*" >&2; exit "${2:-1}"; }
+die() { echo "!!! $1" >&2; exit "${2:-1}"; }
 g() { git -C "$LWT" "$@"; }
 
 # 레인 잠금 — 잡는 쪽은 모두 전역 잠금 안에서 잡으므로 죽은 잠금 인수에 경합이 없다
@@ -92,23 +99,14 @@ try_lock() {
 lock() { try_lock || die "레인 $LANE 이 실행 중이다 (PID $(cat "$LST/.lock/pid" 2>/dev/null))"; }
 unlock() { [ -n "$LOCKED" ] || return 0; rm -f "$LOCKED/.lock/pid" "$LOCKED/.lock/targets"; rmdir "$LOCKED/.lock" 2>/dev/null; LOCKED=""; }
 
-# 전역 잠금 — 레인 선택 · ISS 예약 · settle(ff 직렬)
-gm_lock() {
-  local n=0 h m
-  mkdir -p "$STATE"
-  until mkdir "$STATE/.gm" 2>/dev/null; do
-    h=$(cat "$STATE/.gm/pid" 2>/dev/null)
-    m=$(stat -c %Y "$STATE/.gm" 2>/dev/null || echo 0)
-    if { [ -n "$h" ] && ! kill -0 "$h" 2>/dev/null; } || { [ -z "$h" ] && [ $(( $(date +%s) - m )) -gt 60 ]; }; then
-      rm -f "$STATE/.gm/pid"; rmdir "$STATE/.gm" 2>/dev/null; continue
-    fi
-    n=$((n + 1)); [ "$n" -le 900 ] || die "전역 잠금 대기 30분 초과 (PID ${h:-?})"
-    sleep 2
-  done
-  echo $$ > "$STATE/.gm/pid"; GM=1
-}
-gm_unlock() { [ -n "$GM" ] || return 0; rm -f "$STATE/.gm/pid"; rmdir "$STATE/.gm" 2>/dev/null; GM=""; }
-trap 'unlock; gm_unlock' EXIT
+# 전역 잠금 — 레인 선택 · ISS 예약 · settle rebase 를 직렬로. 잠금과 죽은 잠금 회수(.reclaim)는 회귀 잠금 lib 를
+# 자리만 $STATE/.gm 으로 바꿔 쓴다. 모델이 잡는 회귀 잠금 자리로 새지 않게 export 하지 않는다
+REGRESSION_LOCK="$STATE/.gm" REGRESSION_LOCK_POLL_SEC=2
+export -n REGRESSION_LOCK REGRESSION_LOCK_POLL_SEC
+. "$LOCKLIB" || { echo "!!! 잠금 lib 없음: $LOCKLIB" >&2; exit 1; }
+gm_lock() { regression_lock "think-oneshot 전역"; GM=1; }
+gm_unlock() { [ -n "$GM" ] || return 0; regression_unlock; GM=""; }
+trap 'pub_withdraw; unlock; gm_unlock' EXIT
 
 ahead() { git -C "$REPO" rev-list --count "$BASE..$BR" 2>/dev/null || echo 0; }
 mark() { [ -n "${1:-}" ] && [ -d "$1" ] && echo "$2" > "$1/STATE"; }
@@ -124,16 +122,17 @@ chk_phpunit() { # $1 = 테스트 파일 / $2 = 출력 파일
   ( cd "$LWT" && timeout 600 php vendor/bin/phpunit --no-coverage "$1" ) > "$2" 2>&1
 }
 
-# stdin 의 diff 에서 추가된 줄의 SHA 중 이 레포 커밋으로 풀리는 것은 develop 조상이어야 한다.
-# 풀리지 않는 토큰(BE 등 다른 레포 SHA)은 문제 삼지 않는다 — CommitCitationAncestryGuardTest 도 docs 는 안 본다.
-bad_shas() {
-  grep '^+' | grep -v '^+++' \
-    | tr -c '0-9A-Za-z' '\n' | grep -xE '[0-9a-f]{7,40}' | grep '[a-f]' | grep '[0-9]' | sort -u \
+# stdin 텍스트의 SHA 꼴 토큰 중 이 레포 커밋으로 풀리는 것을 "anc <토큰>"(develop 조상) / "non <토큰>" 으로 낸다.
+# 풀리지 않는 토큰(BE 등 다른 레포 SHA)은 내지 않는다 — CommitCitationAncestryGuardTest 도 docs 는 안 본다.
+sha_class() {
+  tr -c '0-9A-Za-z' '\n' | grep -xE '[0-9a-f]{7,40}' | grep '[a-f]' | grep '[0-9]' | sort -u \
     | while read -r t; do
         c=$(git -C "$REPO" rev-parse -q --verify "$t^{commit}" 2>/dev/null) || continue
-        git -C "$REPO" merge-base --is-ancestor "$c" "$BASE" || echo "$t"
+        if git -C "$REPO" merge-base --is-ancestor "$c" "$BASE"; then echo "anc $t"; else echo "non $t"; fi
       done
 }
+# stdin 의 diff 에서 추가된 줄의 SHA 중 develop 조상이 아닌 것
+bad_shas() { grep '^+' | grep -v '^+++' | sha_class | sed -n 's/^non //p'; }
 
 commit_msg_problem() { # $1 = 메시지. 문제 없으면 빈 출력
   local m="$1" n
@@ -145,9 +144,13 @@ commit_msg_problem() { # $1 = 메시지. 문제 없으면 빈 출력
   printf '%s' "$m" | grep -qiE 'co-authored-by|claude-session' && { echo "서명 줄 포함"; return; }
 }
 
-# 요청서 1개 내용 검사. 문제 없으면 빈 출력
-pub_problem() { # $1 = 파일
-  local f="$1" ln p h want got
+fm_iss() { # $1 = 이슈 문서. frontmatter `이슈:` 값 (frontmatter · 키가 없으면 빈 출력)
+  awk 'NR == 1 { if ($0 !~ /^---/) exit; next } { sub(/\r$/, "") } /^---/ { exit } /^이슈:/ { sub(/^이슈:[ \t]*/, ""); print; exit }' "$1" 2>/dev/null
+}
+
+# 발행 파일 내용 검사(이메일 · 키 · 호스트) — 요청서와 근거 사본 공통. 문제 없으면 빈 출력
+pub_content() { # $1 = 파일
+  local f="$1" h
   grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$f" && { echo "이메일(PII)"; return; }
   grep -qiE 'AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,}|-----BEGIN|(password|passwd|secret|api[_-]?key|token)[[:space:]]*=[[:space:]]*[^[:space:]]{6,}' "$f" \
     && { echo "키 · 비밀값"; return; }
@@ -155,21 +158,82 @@ pub_problem() { # $1 = 파일
       | grep -vxE '127\.0\.0\.1|0\.0\.0\.0' | head -1)
   [ -z "$h" ] || { echo "호스트 $h (127.0.0.1 밖)"; return; }
   grep -qiE 'amazonaws\.com|ncloud|ntruss' "$f" && { echo "외부 호스트(amazonaws · ncloud)"; return; }
-  # 근거 사본: ref/ 경로는 request/ref/ 에 있어야 하고, 같은 줄에 32자리 hex 가 하나면 그 md5 와 같아야 한다
+}
+ref_paths() { grep -oE '(^|[^A-Za-z0-9_])ref/[A-Za-z0-9._/-]+' | sed -E 's#^[^r]*ref/#ref/#' | sort -u; }   # stdin 의 ref/ 경로
+
+# 요청서 1개 검사 — 내용 + 근거 사본 인용. 문제 없으면 빈 출력
+# 인용 줄에는 ref/ 경로 1개와 그 md5(32자리 hex) 1개가 같이 있어야 하고, 사본은 request/ref/ 에 있고 md5 가 맞아야 한다
+pub_problem() { # $1 = 파일
+  local f="$1" ln p want got
+  p=$(pub_content "$f"); [ -z "$p" ] || { echo "$p"; return; }
   while IFS= read -r ln; do
     ln="${ln%$'\r'}"
-    p=$(printf '%s\n' "$ln" | grep -oE '(^|[^A-Za-z0-9_])ref/[A-Za-z0-9._/-]+' | sed -E 's#^[^r]*ref/#ref/#')
-    [ -n "$p" ] || continue
-    while IFS= read -r q; do
-      case "$q" in *..*) echo "근거 사본 경로에 .. : $q"; return ;; esac
-      [ -f "$REQDIR/$q" ] || { echo "근거 사본 없음: $q"; return; }
-    done <<< "$p"
+    p=$(printf '%s\n' "$ln" | ref_paths); [ -n "$p" ] || continue
     want=$(printf '%s\n' "$ln" | grep -oE '(^|[^0-9a-fA-F])[0-9a-f]{32}($|[^0-9a-fA-F])' | grep -oE '[0-9a-f]{32}')
-    if [ "$(printf '%s\n' "$p" | wc -l)" = 1 ] && [ -n "$want" ] && [ "$(printf '%s\n' "$want" | wc -l)" = 1 ]; then
-      got=$(md5sum "$REQDIR/$p" | cut -c1-32)
-      [ "$got" = "$want" ] || { echo "근거 사본 md5 불일치: $p (인용 $want · 실제 $got)"; return; }
-    fi
+    [ "$(printf '%s\n' "$p" | wc -l)" = 1 ] && [ "$(printf '%s\n' "$want" | grep -c .)" = 1 ] \
+      || { echo "근거 사본 인용은 한 줄에 ref 경로 1개 + md5 1개: $(echo $p)"; return; }
+    case "$p" in *..*) echo "근거 사본 경로에 .. : $p"; return ;; esac
+    [ -f "$REQDIR/$p" ] || { echo "근거 사본 없음: $p"; return; }
+    got=$(md5sum "$REQDIR/$p" | cut -c1-32)
+    [ "$got" = "$want" ] || { echo "근거 사본 md5 불일치: $p (인용 $want · 실제 $got)"; return; }
   done < "$f"
+}
+
+# 요청서 폴더 스냅샷 — "md5  상대경로" 줄. md5sum 한 번으로 하위 폴더(ref/)까지 본다
+snap_req() { ( cd "$REQDIR" 2>/dev/null || exit 0; shopt -s globstar nullglob; md5sum -- ** 2>/dev/null ) | sort; }
+
+# 발행분 하나를 REQDIR 밖 run 폴더로 옮기고, run 전에 있던 판이 있으면 되돌린다. OWN 에서 뺀다
+pub_pull() { # $1 = REQDIR 상대 경로 / $2 = 보관 폴더 이름(quarantine · withdrawn)
+  local x o=""
+  mkdir -p "$run/$2/$(dirname "$1")"; mv "$REQDIR/$1" "$run/$2/$1"
+  [ -f "$run/pub-before/$1" ] && cp -p "$run/pub-before/$1" "$REQDIR/$1"
+  for x in $OWN; do [ "$x" = "$1" ] || o="$o $x"; done; OWN="${o# }"
+}
+
+# 요청서 발행 게이트 — 모델이 끝나자마자, 어떤 종료 경로보다 먼저 돈다.
+# OWN = 바뀐 PUBLISH 파일 + 그 파일이 인용한 ref/ 중 바뀐 것. 하나도 빼지 않고 검사해 문제 있는 것은 전부 격리한 뒤 거부한다.
+# 바뀐 기존 근거 사본은 이전본이 없어 되돌릴 수 없다 — 회수(withdrawn)는 하지 않고 경고만, 격리는 한다(비밀값 노출이 우선)
+pub_gate() {
+  local after changed p q r bad=""
+  after=$(snap_req)
+  changed=$(comm -13 <(printf '%s\n' "$PUB_BEFORE") <(printf '%s\n' "$after") | cut -c35-)
+  OWN=""
+  for p in $PUBLISH; do printf '%s\n' "$changed" | grep -qxF "$p" && OWN="$OWN $p"; done
+  for p in $OWN; do
+    for q in $(ref_paths < "$REQDIR/$p"); do
+      printf '%s\n' "$changed" | grep -qxF "$q" || continue
+      case " $OWN " in *" $q "*) ;; *) OWN="$OWN $q" ;; esac
+    done
+  done
+  OWN="${OWN# }"; PUB_ARMED=1
+  while IFS= read -r q; do
+    [ -n "$q" ] || continue
+    case " $OWN " in *" $q "*) continue ;; esac
+    r=$(pub_content "$REQDIR/$q" 2>/dev/null)
+    echo "!!! 경고: PUBLISH 밖 요청서가 바뀌었다: $q${r:+ — 내용 검사: $r} (다른 세션 발행인지 확인 필요)" | tee -a "$run/WARN.md"
+  done <<< "$changed"
+  for p in $OWN; do
+    if printf '%s\n' "$PUB_BEFORE" | cut -c35- | grep -qxF "$p" && [ ! -f "$run/pub-before/$p" ]; then
+      echo "!!! 경고: 기존 근거 사본을 고쳤다: $p — 이전본이 없어 되돌릴 수 없다" | tee -a "$run/WARN.md"
+    fi
+    case "$p" in ref/*) r=$(pub_content "$REQDIR/$p") ;; *) r=$(pub_problem "$REQDIR/$p") ;; esac
+    [ -n "$r" ] || continue
+    bad="$bad${bad:+ · }$p: $r"; pub_pull "$p" quarantine
+  done
+  [ -z "$bad" ] || { info; reject "$run" "$base" "요청서 $bad (격리: $run/quarantine/)"; }
+}
+
+# 커밋하지 않고 끝나면(EXIT 트랩) 이 run 의 남은 발행분을 회수한다. 이전본이 없는 기존 근거 사본은 지우지 않는다
+pub_withdraw() {
+  [ "$PUB_ARMED" = 1 ] && [ "$PUB_KEEP" != 1 ] || return 0
+  local p
+  for p in $OWN; do
+    [ -e "$REQDIR/$p" ] || continue
+    if printf '%s\n' "$PUB_BEFORE" | cut -c35- | grep -qxF "$p" && [ ! -f "$run/pub-before/$p" ]; then continue; fi
+    pub_pull "$p" withdrawn
+  done
+  [ -d "$run/withdrawn" ] && echo "--- 커밋하지 않아 이 run 의 발행분을 회수했다: $run/withdrawn/"
+  return 0
 }
 
 # ── init ─────────────────────────────────────────────────────────────────
@@ -238,17 +302,25 @@ parse_header() {
   fi
 }
 
-# 다른 레인과 대상이 겹치면 그 레인 번호를 출력한다. 빈 TARGETS = 직렬(모든 레인과 겹침)
+# 다른 레인과 대상이 겹치면 그 레인을 출력한다. 빈 TARGETS = 직렬(모든 레인과 겹침)
+# 실행 중인 레인은 잠금의 targets, develop 에 아직 안 들어간 레인은 커밋 때 남긴 pending-targets 와 본다
+# (기록이 없으면 직렬로 본다) — 안 들어간 변경 위에서 같은 문서를 다시 고치면 settle 에서 충돌하거나 덮어쓴다
 targets_conflict() {
-  local k d h t mine="${TARGETS:-*}" x
+  local k d h t mine="${TARGETS:-*}" x st
   for k in $(seq 1 "$LANES"); do
     [ "$k" = "$LANE" ] && continue
-    if [ "$k" = 1 ]; then d="$STATE"; else d="$STATE/lane-$k"; fi
-    h=$(cat "$d/.lock/pid" 2>/dev/null) || continue
-    kill -0 "$h" 2>/dev/null || continue
-    t=$(cat "$d/.lock/targets" 2>/dev/null); t="${t:-*}"
-    if [ "$mine" = "*" ] || [ "$t" = "*" ]; then echo "레인 $k(직렬)"; return 0; fi
-    for x in $mine; do case " $t " in *" $x "*) echo "레인 $k($x)"; return 0 ;; esac; done
+    d=$(lane_st "$k")
+    h=$(cat "$d/.lock/pid" 2>/dev/null)
+    if [ -n "$h" ] && kill -0 "$h" 2>/dev/null; then
+      st=실행; t=$(cat "$d/.lock/targets" 2>/dev/null)
+    elif [ "$(git -C "$REPO" rev-list --count "$BASE..$(lane_br "$k")" 2>/dev/null || echo 0)" != 0 ]; then
+      st=미정착; t=$(cat "$d/pending-targets" 2>/dev/null)
+    else
+      continue
+    fi
+    t="${t:-*}"
+    if [ "$mine" = "*" ] || [ "$t" = "*" ]; then echo "레인 $k($st · 직렬)"; return 0; fi
+    for x in $mine; do case " $t " in *" $x "*) echo "레인 $k($st · $x)"; return 0 ;; esac; done
   done
   return 1
 }
@@ -346,9 +418,9 @@ build_measure() {
 - 허용 명령: phpunit(--list-tests 수 · --filter · 스위트 1개씩) · phpstan · php-cs-fixer --dry-run · git apply --check/-R · md5sum · 측정 폴더 안 python 스크립트.
 - phpunit DB 계열은 tests DBGroup(샌드박스 127.0.0.1)만 쓴다. 무거운 스위트 · 정착 회귀는 공용 회귀 잠금을 잡은 같은 셸에서 돌린다: \`bash -c '. $LOCKLIB; regression_lock "think-oneshot 레인 $LANE"; trap regression_unlock EXIT; <명령>'\`
 - 판정은 exit 코드로 한다. \`| tail\` · timeout 파이프로 exit 를 가리지 않는다.
-- 요청서 발행: $REQDIR 아래 ${PUBLISH:-'(PUBLISH 없음 — 발행하지 않는다)'} 만 쓴다. 요청서 안 경로는 레포 상대 경로만 쓴다. 근거 사본은 request/ref/ 에 두고 「ref/<파일> … md5 <32자리>」를 한 줄에 쓴다.
+- 요청서 발행: $REQDIR 아래 ${PUBLISH:-'(PUBLISH 없음 — 발행하지 않는다)'} 만 쓴다. 요청서 안 경로는 레포 상대 경로만 쓴다. 근거 사본은 request/ref/ 에 두고 「ref/<파일> … md5 <32자리>」를 한 줄에 하나씩 쓴다(md5 없는 인용은 거부된다). 근거 사본에도 이메일 · 키 · 127.0.0.1 밖 호스트를 넣지 않는다.
 - 금지: git clean · rm -rf · push · reset · develop 직접 쓰기 · 메인 트리 소스 쓰기 · .env 읽기·복사·출력 · find · kill · DB 쓰기 · live/prd/NCP/hermes 접속.
-- 문서 본문에 새로 쓰는 줄에는 백슬래시 · @ · 탭을 넣지 않는다(ISS-LIST 생성기 · PII 가드 오탐 방지).
+- 문서 본문에 새로 쓰는 줄에는 백슬래시 · 탭을 넣지 않고, @ 는 위 PII 가림 꼴에만 쓴다(ISS-LIST 생성기 · PII 가드 오탐 방지). iss-domain-map.tsv 의 탭 구분자는 예외다.
 EOF
 }
 
@@ -394,12 +466,15 @@ PY
 }
 
 cmd_run() {
-  local want="" rc verdict msg bad new n p dev0 dev1 slug wait_until before0 reqsum k used mt
+  local want="" rc verdict msg bad new n p dev0 dev1 slug wait_until before0 k used mt f a b old
   while [ $# -gt 0 ]; do
-    case "$1" in --lane) want="${2:-}"; shift 2 ;; *) REQ="$1"; shift ;; esac
+    case "$1" in
+      --lane) [ $# -ge 2 ] || die "--lane 뒤에 레인 번호가 필요하다"
+              lane_ok "$2" || die "레인은 1~$LANES: '$2'"; want="$2"; shift 2 ;;
+      *) REQ="$1"; shift ;;
+    esac
   done
   [ -n "${REQ:-}" ] && [ -s "$REQ" ] || die "요청 파일이 필요하다: think-oneshot.sh run [--lane N] <요청파일>"
-  [ -z "$want" ] || lane_ok "$want" || die "레인은 1~$LANES: '$want'"
   [ -n "$PY" ] || die "python 없음"
   parse_header
   TIMEOUT_MIN="${THINK_ONESHOT_TIMEOUT_MIN:-$([ "$MODE" = measure ] && echo 180 || echo 60)}"
@@ -430,8 +505,8 @@ cmd_run() {
     mkdir -p "$MEASURE_ROOT"
     adds+=(--add-dir "$MD" --add-dir "$REQDIR" --add-dir "$MEASURE_ROOT")
     before0=$(git -C "$REPO" status --porcelain 2>/dev/null)
-    reqsum=$(cd "$REQDIR" 2>/dev/null && md5sum -- * 2>/dev/null)
-    for p in $PUBLISH; do md5sum "$REQDIR/$p" 2>/dev/null | cut -c1-32 > "$run/pub-$p.before"; done
+    PUB_BEFORE=$(snap_req); mkdir -p "$run/pub-before"
+    for p in $PUBLISH; do [ -f "$REQDIR/$p" ] && cp -p "$REQDIR/$p" "$run/pub-before/"; done
   fi
   echo "--- $(date '+%T') 레인 $LANE run=$run mode=$MODE model=$MODEL effort=$EFFORT 상한=${TIMEOUT_MIN}분${RESV:+ 예약=$RESV}"
 
@@ -447,11 +522,8 @@ cmd_run() {
     [ "$(git -C "$REPO" status --porcelain 2>/dev/null)" = "$before0" ] \
       || echo "!!! 경고: 실행 중 메인 트리 작업 상태가 바뀌었다 — 다른 세션 작업인지 확인 필요" | tee -a "$run/WARN.md"
     mt="$MEASURE_ROOT/$(basename "$MD")"
-    git -C "$REPO" worktree list --porcelain | grep -qiF "worktree $mt" \
-      && echo "!!! 경고: 측정 worktree 가 남아 있다: $mt" | tee -a "$run/WARN.md"
-    k=$(cd "$REQDIR" 2>/dev/null && md5sum -- * 2>/dev/null | grep -vE "  ($(echo $PUBLISH | sed 's/ /|/g; s/\./\\./g'))\$")
-    [ "$k" = "$(printf '%s\n' "$reqsum" | grep -vE "  ($(echo $PUBLISH | sed 's/ /|/g; s/\./\\./g'))\$")" ] \
-      || echo "!!! 경고: PUBLISH 밖 요청서가 바뀌었다 — 다른 세션 발행인지 확인 필요" | tee -a "$run/WARN.md"
+    [ -e "$mt/.git" ] && echo "!!! 경고: 측정 worktree 가 남아 있다: $mt" | tee -a "$run/WARN.md"
+    pub_gate
   fi
   if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then restore "$run" "$base"; mark "$run" "timeout"; info; die "${TIMEOUT_MIN}분 초과 — 변경 버림 (패치: $run/rejected.patch)" 5; fi
   if [ ! -s "$run/RESULT.md" ]; then
@@ -465,17 +537,6 @@ cmd_run() {
   # 모델이 커밋·브랜치 이동을 했으면 그 자체로 거부한다
   [ "$(g rev-parse --abbrev-ref HEAD)" = "$BR" ] && [ "$(g rev-parse HEAD)" = "$base" ] \
     || { info; reject "$run" "$base" "모델이 HEAD 를 옮겼다(커밋·체크아웃 금지 위반)"; }
-
-  # 요청서 발행 게이트 — 판정과 무관하게 이 run 이 바꾼 PUBLISH 파일은 전부 검사한다
-  for p in $PUBLISH; do
-    [ -f "$REQDIR/$p" ] || continue
-    [ "$(md5sum "$REQDIR/$p" | cut -c1-32)" = "$(cat "$run/pub-$p.before")" ] && continue
-    bad=$(pub_problem "$REQDIR/$p")
-    if [ -n "$bad" ]; then
-      mkdir -p "$run/quarantine"; mv "$REQDIR/$p" "$run/quarantine/"
-      info; reject "$run" "$base" "요청서 $p: $bad (격리: $run/quarantine/)"
-    fi
-  done
 
   verdict=$(sed -nE 's/\r$//; s/^## 판정:[[:space:]]*([^[:space:]]+).*/\1/p' "$run/RESULT.md" | head -1)
   if [ "$verdict" = 반환 ]; then
@@ -492,10 +553,7 @@ cmd_run() {
   if [ "$MODE" = measure ]; then
     grep -q '^## 측정값' "$run/RESULT.md" || { info; reject "$run" "$base" "measure 완료인데 '## 측정값' 절 없음"; }
     [ -s "$MD/chain.log" ] || { info; reject "$run" "$base" "measure 완료인데 $MD/chain.log 없음"; }
-    k=$(sed -n '/^## 측정값/,/^## [^측]/p' "$run/RESULT.md" | tr -c '0-9a-f' '\n' | grep -xE '[0-9a-f]{7,40}' | while read -r t; do
-          c=$(git -C "$REPO" rev-parse -q --verify "$t^{commit}" 2>/dev/null) || continue
-          git -C "$REPO" merge-base --is-ancestor "$c" "$BASE" && { echo "$t"; break; }
-        done)
+    k=$(sed -n '/^## 측정값/,/^## [^측]/p' "$run/RESULT.md" | sha_class | sed -n 's/^anc //p' | head -1)
     [ -n "$k" ] || { info; reject "$run" "$base" "측정값에 develop 조상인 setup SHA 없음"; }
     for p in $PUBLISH; do [ -f "$REQDIR/$p" ] || { info; reject "$run" "$base" "PUBLISH 요청서가 없다: $p"; }; done
   fi
@@ -504,9 +562,20 @@ cmd_run() {
   [ -n "$(g diff --cached --name-only "$base")" ] || { info; reject "$run" "$base" "완료인데 변경 없음"; }
   bad=$(g diff --cached --name-only --no-renames "$base" | grep -vE "$ALLOW_RE")   # --no-renames: git mv 원 경로(삭제)도 본다
   [ -z "$bad" ] || { info; reject "$run" "$base" "허용 밖 경로: $(echo $bad)"; }
-  # 새 ISS = 추가된 경로의 번호 중 기준 커밋 트리에 없던 것 (git mv 로 옮긴 문서는 새 ISS 가 아니다)
-  new=$(g diff --cached --name-status --no-renames --diff-filter=A "$base" -- docs/wbs/issue \
-        | cut -f2 | grep -oE 'ISS-[0-9]+' | sort -u)
+  # 새 ISS = 추가된 문서의 번호 중 기준 커밋에 없던 것 (git mv 로 옮긴 문서는 새 ISS 가 아니다).
+  # 번호는 iss-list.py 와 같이 frontmatter `이슈:` 로 읽고, 없으면 파일 이름에서 읽는다. 둘이 다르면 거부한다
+  old=$( { g ls-tree -r --name-only "$base" -- docs/wbs/issue; g grep -hE '^이슈:' "$base" -- docs/wbs/issue 2>/dev/null; } \
+        | grep -oE 'ISS-[0-9]+' | sort -u)
+  new=""
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    a=$(printf '%s\n' "$f" | grep -oE 'ISS-[0-9]+' | head -1)
+    b=$(fm_iss "$LWT/$f" | grep -oE '^ISS-[0-9]+')
+    [ -z "$a" ] || [ -z "$b" ] || [ "$a" = "$b" ] || { info; reject "$run" "$base" "$f: 파일 이름($a)과 frontmatter 이슈($b) 번호가 다르다"; }
+    p="${b:-$a}"; [ -n "$p" ] || continue
+    printf '%s\n' "$old" | grep -qxF "$p" || new="$new $p"
+  done < <(g diff --cached --name-only --no-renames --diff-filter=A "$base" -- 'docs/wbs/issue/*.md')
+  new=$(printf '%s\n' $new | sort -u)
   used=""
   for p in $new; do
     g ls-tree -r --name-only "$base" -- docs/wbs/issue | grep -qE "(^|[^0-9])$p([^0-9]|$)" && continue
@@ -524,7 +593,9 @@ cmd_run() {
   p=$(commit_msg_problem "$msg"); [ -z "$p" ] || { info "$used"; reject "$run" "$base" "커밋 메시지: $p"; }
 
   g commit -q -m "$msg" || { info "$used"; reject "$run" "$base" "git commit 실패"; }
+  PUB_KEEP=1
   g rev-parse HEAD > "$LST/gated.sha"
+  printf '%s\n' "${TARGETS:-*}" > "$LST/pending-targets"
   mark "$run" "committed $(g rev-parse --short HEAD) (레인 $LANE)"
   info "$used"
   unlock
@@ -598,8 +669,7 @@ settle_one() { # 레인 1개 (전역 잠금 · 레인 잠금 안). 실패 시 7 
 # 앞 레인의 ff 대상이 develop 조상이 되기 전에는 다른 레인을 rebase 하지 않는다(그 위로 다시 rebase 해야 하므로).
 cmd_settle() {
   local want="" k pl="" ps=""
-  [ "${1:-}" = --lane ] && want="${2:-}"
-  [ -z "$want" ] || lane_ok "$want" || die "레인은 1~$LANES: '$want'"
+  if [ "${1:-}" = --lane ]; then want="${2:-}"; lane_ok "$want" || die "레인은 1~$LANES: '$want'"; fi
   gm_lock
   if [ -s "$STATE/settle-pending" ] && read -r pl ps < "$STATE/settle-pending"; then
     if git -C "$REPO" merge-base --is-ancestor "$ps" "$BASE" 2>/dev/null; then
@@ -608,6 +678,10 @@ cmd_settle() {
       set_lane "$pl"
       if [ "$(git -C "$REPO" rev-parse -q --verify "$BR" 2>/dev/null)" != "$ps" ]; then
         rm -f "$STATE/settle-pending"; pl=""   # 그 레인을 discard 했거나 다시 돌렸다
+      elif [ "$(git -C "$REPO" rev-parse -q --verify "$ps~1" 2>/dev/null)" != "$(git -C "$REPO" rev-parse "$BASE")" ]; then
+        # 그 사이 develop 이 움직여 OPS 가 ff 할 수 없게 된 대상 — 대기를 풀고, 레인을 지정하지 않았으면 그 레인부터 다시 settle 한다
+        rm -f "$STATE/settle-pending"
+        echo "--- 레인 $pl 의 ff 대상(${ps:0:10})은 $BASE 가 움직여 ff 할 수 없다 — 대기를 풀었다"
       elif [ -n "$want" ] && [ "$want" != "$pl" ]; then
         die "레인 $pl 의 ff 대상(${ps:0:10})이 아직 $BASE 에 없다 — OPS ff 뒤 다시 settle" 7
       fi
@@ -634,6 +708,7 @@ cmd_discard() {
   [ "${2:-}" = --lane ] && want="${3:-}"
   lane_ok "$want" || die "레인은 1~$LANES: '$want'"
   set_lane "$want"
+  [ -e "$LWT/.git" ] || die "레인 $want worktree 없음: $LWT"
   gm_lock; lock; gm_unlock
   run=$(cat "$LST/last-run" 2>/dev/null); n=$(ahead)
   if [ "$n" != 0 ]; then
@@ -642,7 +717,7 @@ cmd_discard() {
   fi
   g rebase --abort >/dev/null 2>&1; g checkout -q -f "$BR" 2>/dev/null
   g reset -q --hard "$BASE"; g clean -fdq
-  rm -f "$LST/gated.sha"; mark "$run" "discarded"
+  rm -f "$LST/gated.sha" "$LST/pending-targets"; mark "$run" "discarded"
   unlock
   echo "=== 레인 $LANE: $BR 를 $BASE 로 되돌렸다 (버린 커밋 ${n}개)"
 }
@@ -659,15 +734,15 @@ cmd_status() {
   ls -1d "$STATE"/2* 2>/dev/null | tail -10 | while read -r d; do
     printf '%s  %s\n' "$(basename "$d")" "$(cat "$d/STATE" 2>/dev/null)"
   done
+  return 0   # run 폴더가 없으면 ls 실패가 pipefail 로 올라온다 — 상태 조회 자체는 성공
 }
 
-lane_arg() { [ "${1:-}" = --lane ] && { lane_ok "${2:-}" || die "레인은 1~$LANES: '${2:-}'"; echo "$2"; } || echo 1; }
-
 case "${1:-}" in
-  init)    set_lane "$(lane_arg "${2:-}" "${3:-}")" || exit 1; cmd_init ;;
+  init)    n=1; if [ "${2:-}" = --lane ]; then n="${3:-}"; lane_ok "$n" || die "레인은 1~$LANES: '$n'"; fi
+           set_lane "$n"; cmd_init ;;
   run)     shift; cmd_run "$@" ;;
   settle)  shift; cmd_settle "$@" ;;
   discard) shift; cmd_discard "$@" ;;
   status)  cmd_status ;;
-  *)       sed -n '2,45p' "$0" | sed 's/^# \?//' ;;
+  *)       sed -n '2,/^set -uo pipefail/p' "$0" | sed '$d' | sed 's/^# \?//' ;;
 esac
