@@ -107,6 +107,8 @@ case "$FAKE_ACT" in
             pub "근거 ref/req1-a.txt md5 $(md5sum "$RQ/ref/req1-a.txt" | cut -c1-32)"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_sleep)  rec 측정; pub "담당 abc@example.com"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
   m_sleepok) pub "정상 본문"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
+  m_sleepfix) printf 'c\n' > "$RQ/ref/req1-a.txt"; pub "근거 ref/req1-a.txt md5 x"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
+  m_ns)     rec 측정; echo chain > "$MD/chain.log"; printf '%s\n' "근거 ref/req1-a.txt md5 $REF_MD5" 'Api\\Member\\X 확인' >> "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_bs)     rec 측정; echo chain > "$MD/chain.log"; pub 'C:\\x\\request\\ref\\req9-none.txt'; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_badmd5) rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_host)   rec 측정; echo chain > "$MD/chain.log"; pub "접속 10.1.2.3"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
@@ -292,7 +294,9 @@ mreset; req m_req "$MH"; check "ref/ 없는 사본 이름 인용(있음) → 0" 
 mreset; req m_reqnomd5 "$MH"; check "사본 이름만 · md5 없음 → 4" 4 "$(T m_reqnomd5)"; check "m_reqnomd5 사유" yes "$(has 'md5 1~2개' "$TMP/out-m_reqnomd5.txt")"
 mreset; req m_reqmiss "$MH"; check "ref/ 없는 사본 이름 인용(없음) → 4" 4 "$(T m_reqmiss)"
 check "m_reqmiss 사유" yes "$(has '근거 사본 없음: ref/req1-zz.txt' "$TMP/out-m_reqmiss.txt")"; check "m_reqmiss 격리" yes "$(inq claude_iss1_nov24.txt)"
-mreset; req m_bs "$MH"; check "백슬래시 경로 → 4" 4 "$(T m_bs)"; check "m_bs 사유" yes "$(has '백슬래시' "$TMP/out-m_bs.txt")"
+mreset; req m_bs "$MH"; check "백슬래시 경로도 인용 → 없는 사본 4" 4 "$(T m_bs)"; check "m_bs 사유" yes "$(has '근거 사본 없음: ref/req9-none.txt' "$TMP/out-m_bs.txt")"
+mreset; printf '옛 인용 req1-a.txt (md5 없음)\n' > "$RQ/claude_iss1_nov24.txt"; req m_ns "$MH"
+check "네임스페이스 백슬래시 · 옛 줄 md5 없는 인용 → 0" 0 "$(T m_ns)"; bash "$SUT" discard --yes > /dev/null 2>&1
 mreset; req m_md5two "$MH"; check "md5 2개 중 하나 맞음 → 0" 0 "$(T m_md5two)"; bash "$SUT" discard --yes > /dev/null 2>&1
 mreset; req m_md5three "$MH"; check "md5 3개 → 4" 4 "$(T m_md5three)"
 mreset; req m_reffix "$MH"; check "이미 있던 근거 사본 수정 → 4" 4 "$(T m_reffix)"
@@ -310,6 +314,13 @@ mreset; : > "$TMP/sleep.pid"; req m_sleepok "$MH"; check "시간 상한 → 5" 5
 check "시간 상한 뒤 발행분 회수" yes "$(inw claude_iss1_nov24.txt)"
 sleep 1; check "시간 상한 뒤 MSYS 자손 없음(lib 트리 회수)" no "$(kill -0 "$(cat "$TMP/sleep.pid" 2>/dev/null)" 2>/dev/null && echo yes || echo no)"
 check "TERM 뒤 레인 잠금 해제" no "$([ -d "$TMP/state/.lock" ] && echo yes || echo no)"; check "TERM 뒤 깨끗" 0 "$(dirty)"
+printf 'a\n' > "$RQ/ref/req1-a.txt"
+mreset; : > "$TMP/sleep.pid"; req m_sleepfix "$MH"
+FAKE_ACT=m_sleepfix FAKE_SLEEP_PID="$TMP/sleep.pid" bash "$SUT" run "$TMP/req-m_sleepfix.md" > "$TMP/out-m_sleepfix.txt" 2>&1 & sp=$!
+for i in $(seq 1 60); do [ -s "$TMP/sleep.pid" ] && break; sleep 0.5; done
+kill -TERM "$sp"; wait "$sp"; check "기존 사본 수정 중 TERM → 143" 143 $?
+check "TERM 경로도 기존 사본 수정 알림" yes "$(has '고친 판이 남아 있다' "$TMP/out-m_sleepfix.txt")"; check "TERM 경로 고친 사본은 그 자리" c "$(cat "$RQ/ref/req1-a.txt")"
+printf 'a\n' > "$RQ/ref/req1-a.txt"
 req m_bad "MODE: measure\nMEASURE_DIR: $TMP/elsewhere"; check "MEASURE_DIR 범위 밖 → 1" 1 "$(T m_bad)"
 req p_doc "PUBLISH: claude_iss1_nov24.txt"; check "doc 모드 PUBLISH → 1" 1 "$(T p_doc)"
 

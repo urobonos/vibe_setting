@@ -1289,15 +1289,13 @@ regression_unparsed_reason() {
   || { echo "!!! lib/regression-lock.sh 를 못 읽었다 — 잠금 없이 회귀를 돌리지 않는다" >&2; exit 1; }
 
 # $1 worktree / $2 명령 / $3 출력 파일 / $4 상한(분, 생략 시 REGRESSION_TIMEOUT_MIN).
-# 상한을 넘기면 124 — claude_with_timeout 과 같은 이유로 winpid 트리째 끊는다
+# 상한을 넘기면 124 — claude_with_timeout 과 같은 트리 종료(lib kill_tree)
 regression_run() {
-  /usr/bin/timeout --foreground --kill-after=60 "${4:-$REGRESSION_TIMEOUT_MIN}m" bash -c '
+  /usr/bin/timeout --foreground --kill-after=60 "${4:-$REGRESSION_TIMEOUT_MIN}m" bash -c "$(declare -f msys_tree kill_tree)"'
     cd "$1" || exit 1
     bash -c "$2" < /dev/null > "$3" 2>&1 &
     c=$!
-    trap '\''w=$(cat /proc/$c/winpid 2>/dev/null)
-          { [ -n "$w" ] && taskkill //T //F //PID "$w" >/dev/null 2>&1; } || kill "$c" 2>/dev/null
-          exit 124'\'' TERM
+    trap '\''kill_tree "$c"; exit 124'\'' TERM
     wait "$c"' _ "$1" "$2" "$3" < /dev/null
 }
 

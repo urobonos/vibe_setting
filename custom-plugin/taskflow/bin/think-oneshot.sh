@@ -41,7 +41,7 @@
 #   PUBLISH: <이름>[, <이름>]      measure 모드에서 발행할 요청서 (docs/wbs/issue/request/ 아래).
 #                                  본문의 ref/ 경로 · req<번호>…txt 이름은 request/ref/ 에 그대로 있어야 한다.
 #                                  사본을 인용한 줄은 사본 1개 + md5 1~2개(CRLF · LF 값)이고, 그중 하나가 맞아야 한다.
-#                                  이미 있는 사본은 고치지 않는다(고치면 거부)
+#                                  이미 있는 사본은 고치지 않는다(고치면 거부). 인용 검사는 run 이 더한 줄만, 백슬래시 경로도 인용으로 본다
 #
 # 종료 코드: 0 성공 / 1 사용·준비 오류 / 3 모델이 범위 밖으로 반환 / 4 게이트 거부(커밋 안 함)
 #           5 모델 실행 실패·시간 초과·레이트 리밋 / 6 측정불일치(커밋 안 함) / 7 settle 보류
@@ -115,20 +115,22 @@ trap 'pub_withdraw; unlock; gm_unlock' EXIT
 # CPID(서브셸)의 자식 = claude_with_timeout 의 timeout. 거기에 TERM 을 주면 lib 의 트리 회수를 그대로 탄다
 # timeout 을 띄우기 전이면 자식이 없다 — 그때는 서브셸 자체를 끝낸다(아직 모델이 없다).
 # 커밋 전이면 레인 worktree 를 기준으로 되돌린다(다음 run 이 미커밋 변경으로 레인을 건너뛰지 않게)
+# 기동 직후 신호(timeout 이 자식을 기록하기 전)는 lib 의 .stop/.pid 로 잡는다 — claude_with_timeout 주석
 on_sig() {
   trap '' TERM INT HUP
   if [ -n "$CPID" ]; then
-    local f x k=""
-    for f in /proc/[0-9]*/ppid; do read -r x < "$f" 2>/dev/null && [ "$x" = "$CPID" ] && { f="${f%/ppid}"; k="$k ${f#/proc/}"; }; done
+    local k; : > "$run/claude.stop"; k=$(msys_tree "$CPID" 1)
     if [ -n "$k" ]; then kill -TERM $k 2>/dev/null; else kill -TERM "$CPID" 2>/dev/null; fi
     wait "$CPID" 2>/dev/null
+    k=$(cat "$run/claude.pid" 2>/dev/null); [ -n "$k" ] && kill -0 "$k" 2>/dev/null && kill_tree "$k"
   fi
   if [ -n "$LOCKED" ] && [ -n "$run" ] && [ -n "${base:-}" ] && [ "$PUB_KEEP" != 1 ]; then
     restore "$run" "$base"; mark "$run" "signal $1"
   fi
   echo "!!! 신호로 중단 ($1)" >&2; exit "$1"
 }
-trap 'on_sig 143' TERM; trap 'on_sig 130' INT; trap 'on_sig 129' HUP
+sig_arm() { trap 'on_sig 143' TERM; trap 'on_sig 130' INT; trap 'on_sig 129' HUP; }
+sig_arm
 
 ahead() { git -C "$REPO" rev-list --count "$BASE..$BR" 2>/dev/null || echo 0; }
 mark() { [ -n "${1:-}" ] && [ -d "$1" ] && echo "$2" > "$1/STATE"; }
@@ -185,16 +187,19 @@ ref_paths() { grep -oE '(^|[^A-Za-z0-9_])ref/[A-Za-z0-9._/-]+' | sed -E 's#^[^r]
 # stdin 의 사본 이름 토큰(req<번호>…txt) → ref/<이름>. ref/ 접두 없이 써도 사본은 request/ref/ 에 그 이름으로 있어야 한다
 # (경로의 일부로 붙은 것은 ref_paths 가 본다)
 req_names() { grep -oE '(^|[^A-Za-z0-9_./\\-])req[0-9]+[A-Za-z0-9._-]*\.txt' | grep -oE 'req[0-9]+[A-Za-z0-9._-]*\.txt' | sed 's#^#ref/#' | sort -u; }
-cite_paths() { local s; s=$(cat); { printf '%s\n' "$s" | ref_paths; printf '%s\n' "$s" | req_names; } | grep . | sort -u; }
+cite_paths() { local s; s=$(tr -s '\\/' '//'); { printf '%s\n' "$s" | ref_paths; printf '%s\n' "$s" | req_names; } | grep . | sort -u; }
 
 # 요청서 1개 검사 — 내용 + 근거 사본 인용. 문제 없으면 빈 출력
-#   인용된 사본(ref/ 경로 · req<번호>…txt 이름)은 request/ref/ 에 있어야 한다.
-#   사본을 인용한 줄(어느 꼴이든)은 사본 1개 + md5 1~2개(CRLF 값 · LF 환산 값)이고, 그중 하나가 실제 md5 와 같아야 한다
-pub_problem() { # $1 = 파일
-  local f="$1" ln p want got q
+#   인용된 사본(ref/ 경로 · req<번호>…txt 이름, 백슬래시 경로 포함)은 request/ref/ 에 있어야 한다.
+#   사본을 인용한 줄(어느 꼴이든)은 사본 1개 + md5 1~2개(CRLF 값 · LF 환산 값)이고, 그중 하나가 실제 md5 와 같아야 한다.
+#   인용 검사는 이 run 이 더한 줄만 본다 — 이미 있던 요청서를 PUBLISH 로 이어 쓸 때 옛 줄(md5 없던 시절)로 거부하지 않는다
+pub_problem() { # $1 = 파일 / $2 = run 전 판(없으면 전체가 새 줄)
+  local f="$1" old="${2:-}" ln p want got q
   p=$(pub_content "$f"); [ -z "$p" ] || { echo "$p"; return; }
-  p=$(grep -n '\\' "$f" | head -1 | cut -d: -f1); [ -z "$p" ] || { echo "백슬래시 ${p}행 — 요청서 경로는 / 로 쓴다(백슬래시 경로는 사본 인용 검사를 빠져나간다)"; return; }
+  local cue='ref[/\\]|req[0-9]'   # 인용 후보가 아닌 줄은 fork 없이 건너뛴다(줄마다 fork 면 Cygwin 에서 파일당 수십 초)
   while IFS= read -r ln; do
+    [[ "$ln" =~ $cue ]] || continue
+    [ -f "$old" ] && grep -qxF -- "$ln" "$old" && continue
     ln="${ln%$'\r'}"
     p=$(printf '%s\n' "$ln" | cite_paths); [ -n "$p" ] || continue
     for q in $p; do
@@ -251,7 +256,7 @@ pub_gate() {
     echo "!!! 경고: PUBLISH 밖 요청서가 바뀌었다: $q${r:+ — 내용 검사: $r} (다른 세션 발행인지 확인 필요)" | tee -a "$run/WARN.md"
   done <<< "$PUB_CHANGED"
   for p in $OWN; do
-    case "$p" in ref/*) r=$(pub_content "$REQDIR/$p") ;; *) r=$(pub_problem "$REQDIR/$p") ;; esac
+    case "$p" in ref/*) r=$(pub_content "$REQDIR/$p") ;; *) r=$(pub_problem "$REQDIR/$p" "$run/pub-before/$p") ;; esac
     if pub_fixed "$p"; then
       bad="$bad${bad:+ · }$p: 이미 있던 근거 사본을 고쳤다 — $REQDIR/$p 에 고친 판이 남아 있다(이전본 없음)${r:+ · $r}"
       [ -z "$r" ] || { pub_pull "$p" quarantine; PUB_Q=1; }
@@ -264,14 +269,18 @@ pub_gate() {
 }
 
 # 커밋하지 않고 끝나면(EXIT 트랩) 이 run 의 남은 발행분을 회수한다. 게이트 전(신호)이면 여기서 OWN 을 구한다.
-# 이미 있던 근거 사본은 지우지 않는다
+# 이미 있던 근거 사본은 그 자리에 두고 알린다(비밀값이 들었으면 격리)
 pub_withdraw() {
   [ "$PUB_ARMED" = 1 ] && [ "$PUB_KEEP" != 1 ] || return 0
   local p
   [ -n "$PUB_GATED" ] || pub_own
   for p in $OWN; do
     [ -e "$REQDIR/$p" ] || continue
-    if pub_fixed "$p"; then [ -z "$(pub_content "$REQDIR/$p")" ] || pub_pull "$p" quarantine; continue; fi
+    if pub_fixed "$p"; then
+      if [ -n "$(pub_content "$REQDIR/$p")" ]; then pub_pull "$p" quarantine; echo "!!! 이미 있던 근거 사본을 고쳤고 비밀값이 있어 격리했다: $run/quarantine/$p"
+      else echo "!!! 이미 있던 근거 사본을 고쳤다 — $REQDIR/$p 에 고친 판이 남아 있다(이전본 없음)"; fi
+      continue
+    fi
     pub_pull "$p" withdrawn
   done
   [ -d "$run/withdrawn" ] && echo "--- 커밋하지 않아 이 run 의 발행분을 회수했다: $run/withdrawn/"
@@ -463,7 +472,7 @@ build_measure() {
 - php 부하 게이트는 프로세스 수로 걸지 않는다(상주 php 가 10개 넘게 늘 있다). 20초 사이 CPU 시간이 늘어난 php 가 2개 이상이면 기다린다 — tasklist //V //FO CSV 를 20초 간격으로 두 번 떠 CPU 시간을 비교한다.
 - phpunit DB 계열은 tests DBGroup(샌드박스 127.0.0.1)만 쓴다. 무거운 스위트 · 정착 회귀는 공용 회귀 잠금을 잡은 같은 셸에서 돌린다: \`bash -c '. $LOCKLIB; regression_lock "think-oneshot 레인 $LANE"; trap regression_unlock EXIT; <명령>'\`
 - 판정은 exit 코드로 한다. \`| tail\` · timeout 파이프로 exit 를 가리지 않는다.
-- 요청서 발행: $REQDIR 아래 ${PUBLISH:-'(PUBLISH 없음 — 발행하지 않는다)'} 만 쓴다. 요청서 안 경로는 레포 상대 경로만 쓴다. 근거 사본은 request/ref/ 에 새 이름으로 두고, 인용(「ref/<파일>」이든 「req<번호>…txt」 이름만이든)은 한 줄에 사본 1개와 그 md5 를 쓴다 — md5 는 1개, CRLF · LF 값을 함께 적을 때만 2개. 본문에 나온 사본 이름은 모두 request/ref/ 에 그 이름으로 있어야 한다. md5 없는 인용 · 없는 사본 · 이미 있는 사본 수정은 거부된다. 근거 사본에도 이메일 · 키 · 127.0.0.1 밖 호스트를 넣지 않는다.
+- 요청서 발행: $REQDIR 아래 ${PUBLISH:-'(PUBLISH 없음 — 발행하지 않는다)'} 만 쓴다. 요청서 안 경로는 레포 상대 경로만 쓴다. 근거 사본은 request/ref/ 에 새 이름으로 두고, 인용(「ref/<파일>」이든 「req<번호>…txt」 이름만이든)은 한 줄에 사본 1개와 그 md5 를 쓴다 — md5 는 1개, CRLF · LF 값을 함께 적을 때만 2개. 본문에 나온 사본 이름은 모두 request/ref/ 에 그 이름으로 있어야 한다. md5 없는 인용 · 없는 사본 · 이미 있는 사본 수정은 거부된다(백슬래시 경로도 인용으로 본다). 근거 사본에도 이메일 · 키 · 127.0.0.1 밖 호스트를 넣지 않는다.
 - 금지: git clean · rm -rf · push · reset · develop 직접 쓰기 · 메인 트리 소스 쓰기 · .env 읽기·복사·출력 · find · kill · DB 쓰기 · live/prd/NCP/hermes 접속.
 - 문서 본문에 새로 쓰는 줄에는 백슬래시 · 탭을 넣지 않고, @ 는 위 PII 가림 꼴에만 쓴다(ISS-LIST 생성기 · PII 가드 오탐 방지). iss-domain-map.tsv 의 탭 구분자는 예외다.
 EOF
@@ -557,7 +566,7 @@ cmd_run() {
   fi
   echo "--- $(date '+%T') 레인 $LANE run=$run mode=$MODE model=$MODEL effort=$EFFORT 상한=${TIMEOUT_MIN}분${RESV:+ 예약=$RESV}"
 
-  ( cd "$LWT" && CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude_with_timeout "$TIMEOUT_MIN" "$run/claude.log" \
+  ( cd "$LWT" && CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_RUN_CTL="$run/claude" claude_with_timeout "$TIMEOUT_MIN" "$run/claude.log" \
       -p --model "$MODEL" --effort "$EFFORT" --strict-mcp-config --disable-slash-commands \
       --permission-mode "$PERM" --output-format json "${adds[@]}" \
       --allowed-tools Read,Glob,Grep,Edit,Write,Bash < "$run/prompt.md" ) &
@@ -640,11 +649,11 @@ cmd_run() {
   p=$(commit_msg_problem "$msg"); [ -z "$p" ] || { info "$used"; reject "$run" "$base" "커밋 메시지: $p"; }
 
   trap '' TERM INT HUP   # 커밋 ~ 기록은 끊기지 않게 — 커밋 뒤 PUB_KEEP 전에 끊기면 커밋된 run 의 발행분을 회수하게 된다
-  g commit -q -m "$msg" || { trap 'on_sig 143' TERM; trap 'on_sig 130' INT; trap 'on_sig 129' HUP; info "$used"; reject "$run" "$base" "git commit 실패"; }
+  g commit -q -m "$msg" || { sig_arm; info "$used"; reject "$run" "$base" "git commit 실패"; }
   PUB_KEEP=1
   g rev-parse HEAD > "$LST/gated.sha"
   printf '%s\n' "${TARGETS:-*}" > "$LST/pending-targets"
-  trap 'on_sig 143' TERM; trap 'on_sig 130' INT; trap 'on_sig 129' HUP
+  sig_arm
   mark "$run" "committed $(g rev-parse --short HEAD) (레인 $LANE)"
   info "$used"
   unlock
