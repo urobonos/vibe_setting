@@ -18,12 +18,12 @@ git -C "$A" init -q 2>/dev/null
 N="$TMP/nogit"; mkdir -p "$N"
 D="$TMP/h/.claude/docs/x"; mkdir -p "$D"   # */.claude/docs/* 면제 매칭
 
-run_bash() { # $1 명령
-  local cmd; cmd=$(python -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$1")
-  printf '{"session_id":"wtmt-1","tool_name":"Bash","cwd":"%s","tool_input":{"command":%s}}' "$N" "$cmd" \
-  | (cd "$N" && bash "$HOOK") > "$TMP/o.txt" 2>&1
+run_bash_in() { # $1 cwd / $2 명령
+  local cmd; cmd=$(python -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$2")
+  printf '{"session_id":"wtmt-1","tool_name":"Bash","cwd":"%s","tool_input":{"command":%s}}' "$1" "$cmd"   | (cd "$1" && bash "$HOOK") > "$TMP/o.txt" 2>&1
   echo $?
 }
+run_bash() { run_bash_in "$N" "$1"; }
 
 echo "== 차단 — 레포 대상이 하나라도 섞임 =="
 check "1 git 밖 먼저 · 레포 뒤"              2 "$(run_bash "touch $N/a $A/src/b")"
@@ -82,16 +82,19 @@ else echo "   SKIP 24·26 — 정션을 만들지 못했다(Windows 밖)"; skip=
 if [ -L "$N/sl" ]; then
   ( cd "$N" && MSYS=winsymlinks:nativestrict ln -s sl l2 2>/dev/null && MSYS=winsymlinks:nativestrict ln -s l2 l3 2>/dev/null )
 fi
-run_bash_in() { # $1 cwd / $2 명령
-  local cmd; cmd=$(python -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$2")
-  printf '{"session_id":"wtmt-1","tool_name":"Bash","cwd":"%s","tool_input":{"command":%s}}' "$1" "$cmd"   | (cd "$1" && bash "$HOOK") > "$TMP/o.txt" 2>&1; echo $?
-}
 if [ -L "$N/l3" ] && [ -d "$N/l3" ]; then
   check "27 링크 체인 cwd · 명령 치환 대상"  2 "$(run_bash_in "$N/l3" 'touch $(echo zz)')"
   check "28 링크 체인 cwd · 대상 미추출 dd"  2 "$(run_bash_in "$N/l3" 'dd if=/dev/null of=dd1 count=0')"
   check "29 링크 체인 안 대상"             2 "$(run_bash "touch $N/l3/c1")"
   check "30 Edit 링크 체인 안"             2 "$(run_edit "$N/l3/c.php")"
 else echo "   SKIP 27~30 — 링크 체인을 만들지 못했다"; skip=$((skip+4)); fi
+
+echo "== fail-closed — .git 이 있는데 git 이 판정을 못 함 =="
+mkdir -p "$N/bad"; printf 'gitdir: /nonexistent-wtmt
+' > "$N/bad/.git"
+check "31 손상된 .git 아래 대상"          2 "$(run_bash "touch $N/bad/x")"
+check "32 대조 — git 밖 형제"            0 "$(run_bash "touch $N/a")"
+check "33 레포 .git 디렉토리 안 (rev-parse false)" 2 "$(run_bash "touch $A/.git/zz")"
 
 echo
 echo "===== PASS $pass / FAIL $fail / SKIP ${skip:-0} ====="

@@ -43,12 +43,13 @@ _wt_nd() {
   _wt_up "${1%/}"
   while [ ! -d "$_WT_ND" ] && [ "$_WT_ND" != "/" ] && [ "$_WT_ND" != "." ]; do _wt_up "$_WT_ND"; done
 }
-# 디렉토리의 실제 경로 (결과는 _WT_REAL) — 링크(심볼릭 · 정션 · 링크 체인)를 푼다. 못 풀면 그대로.
+# 디렉토리의 실제 경로 (결과는 _WT_REAL) — 링크(심볼릭 · 정션 · 링크 체인)를 푼다. 못 풀면 1 (호출부가 차단).
 # git 판정은 전부 이 경로로 한다: 링크 체인을 논리 경로로 `git -C` 하면 git 이 chdir 에 실패해 "레포 밖" 으로 보인다.
 # cd -P 는 내장이라 fork 가 없다. 판정 뒤 원래 위치로 돌아온다.
 _wt_real() {
   local o="$PWD"
-  if cd -P -- "$1" 2>/dev/null; then _WT_REAL="$PWD"; cd -- "$o" 2>/dev/null; else _WT_REAL="$1"; fi
+  cd -P -- "$1" 2>/dev/null || return 1
+  _WT_REAL="$PWD"; cd -- "$o" 2>/dev/null
 }
 # 실제 경로 d 또는 그 조상에 .git 이 있는가 — 없으면 git 도 작업 트리로 보지 않는다(GIT_DIR · GIT_WORK_TREE 미설정 시).
 _wt_git_anc() {
@@ -96,14 +97,12 @@ _wt_target_blocks() {
   [ "$ex" = 1 ] && is_exempt_path "$P" && return 1
   if [ -d "$P" ]; then d="$P"; else _wt_nd "$P"; d="$_WT_ND"; fi
   [ -d "$d" ] || return 0
-  _wt_real "$d"; r="$_WT_REAL"
-  if [ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}" ]; then
-    _wt_git_anc "$r" || return 1
-    # .git 이 있는데 git 이 판정을 못 하면 차단한다(fail-closed) — 실패를 "레포 밖" 으로 읽지 않는다
-    git -C "$r" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
-  else
-    git -C "$r" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
-  fi
+  # 실제 경로를 못 풀거나(권한 · ACL) git 이 판정을 못 하면 차단한다(fail-closed).
+  #   rev-parse 실패는 "레포 밖" 이 아니라 판정 불능이다 — 레포 밖은 .git 조상 선판정이 이미 걸러 냈다.
+  #   false 출력(.git 디렉토리 안 등)은 exit 0 이라 아래 #10 판정으로 넘어가 차단된다(기존 동작)
+  _wt_real "$d" || return 0; r="$_WT_REAL"
+  [ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}" ] && { _wt_git_anc "$r" || return 1; }
+  git -C "$r" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
   [ "$ex" = 1 ] || return 0
   # #10: 대상의 실제 경로를 그 부모 디렉토리에서 묻는다 (디렉토리 대상은 자신이 아니라 부모 레포에서)
   if [ -d "$P" ]; then _wt_up "$r"; ig="$_WT_ND"; rp="$r"
