@@ -99,7 +99,7 @@ _wt_target_blocks() {
   [ -d "$d" ] || return 0
   # 실제 경로를 못 풀거나(권한 · ACL) git 이 판정을 못 하면 차단한다(fail-closed).
   #   rev-parse 실패는 "레포 밖" 이 아니라 판정 불능이다 — 레포 밖은 .git 조상 선판정이 이미 걸러 냈다.
-  #   false 출력(.git 디렉토리 안 등)은 exit 0 이라 아래 #10 판정으로 넘어가 차단된다(기존 동작)
+  #   false 출력(.git 디렉토리 안 등)은 exit 0 이라 아래 #10 판정으로 넘어가 차단된다
   _wt_real "$d" || return 0; r="$_WT_REAL"
   [ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}" ] && { _wt_git_anc "$r" || return 1; }
   git -C "$r" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0

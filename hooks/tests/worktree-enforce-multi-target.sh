@@ -20,7 +20,7 @@ D="$TMP/h/.claude/docs/x"; mkdir -p "$D"   # */.claude/docs/* 면제 매칭
 
 run_bash_in() { # $1 cwd / $2 명령
   local cmd; cmd=$(python -c 'import json,sys;print(json.dumps(sys.argv[1]))' "$2")
-  printf '{"session_id":"wtmt-1","tool_name":"Bash","cwd":"%s","tool_input":{"command":%s}}' "$1" "$cmd"   | (cd "$1" && bash "$HOOK") > "$TMP/o.txt" 2>&1
+  printf '{"session_id":"wtmt-1","tool_name":"Bash","cwd":"%s","tool_input":{"command":%s}}' "$1" "$cmd" | (cd "$1" && bash "$HOOK") > "$TMP/o.txt" 2>&1
   echo $?
 }
 run_bash() { run_bash_in "$N" "$1"; }
