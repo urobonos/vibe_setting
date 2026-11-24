@@ -81,6 +81,21 @@ is_exempt_path() {
   fi
   return 1
 }
+
+# 대상 1개 차단 판정 (0 = 차단) — Edit 모드와 Bash 모드 전 대상이 같은 판정을 쓴다.
+# 면제 매칭 또는 git 작업 트리 밖이면 통과. 판정 디렉토리가 없으면 차단(fail-closed).
+# 대상이 디렉토리면 그 자체로 판정한다: Bash 모드는 대상 미해석 시 cwd(디렉토리)를 넘기는데,
+#   dirname 부터 벗기면 cwd=레포 루트에서 부모(레포 밖)를 보고 통과한다.
+#   #10 check-ignore 는 dirname 기준을 유지한다 — ignored 중첩 레포 디렉토리를 그 레포 안에서 질의하면 비면제로 뒤집힌다.
+_wt_target_blocks() {
+  local P="$1" d
+  is_exempt_path "$P" && return 1
+  if [ -d "$P" ]; then d="$P"; else d=$(_wt_nearest_dir "$P"); fi
+  if [ -d "$d" ] && ! git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
 # tool_name 추출 — python3→python fallback + grep 백스톱 (fail-open 차단).
 #   python3 부재·JSON 파싱 실패 시 TOOL_NAME="" → case *) exit 0 으로 모든 mutation 이 무검사 통과하는 구멍을 막는다.
 _WT_PY=""
@@ -132,12 +147,14 @@ case "$TOOL_NAME" in
     TARGETS=$(printf '%s\n' "$PARSE" | sed -n '2,$p')
     FILE_PATH=""
     CWD0=$(pwd | sed 's|\\|/|g')
+    # 대상을 전부 확인한다 — 하나라도 차단 대상이면 그 경로로 차단, 전부 면제 · git 밖이면 통과.
+    # 미해석/traversal 대상은 경로를 알 수 없어 cwd 기준 판정으로 넘기되, 남은 대상 확인은 계속한다.
+    _wt_unres=0
     if [ -n "$TARGETS" ] && ! printf '%s\n' "$TARGETS" | grep -q '^__UNRESOLVED__$'; then
-      ALL_EXEMPT=1
       while IFS= read -r T; do
         [ -z "$T" ] && continue
         case "$T" in
-          *'$'*|*'`'*|*..*) ALL_EXEMPT=0; FILE_PATH="$T"; break ;;   # 미해석/traversal = 비면제 (fail-closed)
+          *'$'*|*'`'*|*..*) _wt_unres=1; continue ;;
         esac
         case "$T" in "~") T="$HOME" ;; "~/"*) T="$HOME/${T#\~/}" ;; esac
         T=$(printf '%s' "$T" | sed 's|\\|/|g')
@@ -145,10 +162,10 @@ case "$TOOL_NAME" in
           /*|[A-Za-z]:/*) : ;;
           *) T="$CWD0/$T" ;;
         esac
-        if ! is_exempt_path "$T"; then ALL_EXEMPT=0; FILE_PATH="$T"; break; fi
+        if _wt_target_blocks "$T"; then FILE_PATH="$T"; break; fi
       done <<< "$TARGETS"
-      if [ "$ALL_EXEMPT" = "1" ]; then
-        command -v log_event >/dev/null 2>&1 && log_event "worktree-enforce" "pass" "reason=bash-targets-exempt"
+      if [ -z "$FILE_PATH" ] && [ "$_wt_unres" = "0" ]; then
+        command -v log_event >/dev/null 2>&1 && log_event "worktree-enforce" "pass" "reason=bash-targets-exempt-or-outside-git"
         exit 0
       fi
     fi
@@ -159,19 +176,9 @@ case "$TOOL_NAME" in
     ;;
 esac
 
-# Functional exemption 13 path-pattern + #10 check-ignore — is_exempt_path 단일 SSOT
-if is_exempt_path "$FILE_PATH"; then exit 0; fi
-
-# target repo 검증: FILE_PATH 의 실제 git 소속 판정.
-#   cwd 가 repo 여도 target 이 repo 밖이면 통과 — cwd-only 과잉차단을 피한다. 신규 디렉토리는
-#   **존재하는 최근접 조상**으로 판정하여 dirname 미존재 → repo 밖 오판 통과(우회 구멍)를 막는다.
-# 대상이 디렉토리면 그 자체로 판정한다: Bash 모드는 대상 미해석 시 FILE_PATH=cwd(디렉토리)인데,
-#   dirname 부터 벗기면 cwd=레포 루트에서 부모(레포 밖)를 보고 통과한다 — `dd of=x`·python 장애 시 `rm` 이 exit 0 되는 구멍.
-#   #10 check-ignore 는 구 기준(dirname) 을 유지한다 — ignored 중첩 레포 디렉토리를 그 레포 안에서 질의하면 비면제로 뒤집힌다.
-if [ -d "$FILE_PATH" ]; then _wt_tdir="$FILE_PATH"; else _wt_tdir=$(_wt_nearest_dir "$FILE_PATH"); fi
-if [ -d "$_wt_tdir" ] && ! git -C "$_wt_tdir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  exit 0
-fi
+# target repo 검증: 면제 매칭 또는 FILE_PATH 가 git 작업 트리 밖이면 통과 — cwd-only 과잉차단을 피한다.
+#   신규 디렉토리는 **존재하는 최근접 조상**으로 판정해 dirname 미존재 → repo 밖 오판 통과를 막는다 (_wt_target_blocks).
+_wt_target_blocks "$FILE_PATH" || exit 0
 
 # cwd 기준 면제는 두지 않는다 — target 이 cwd 와 다른 repo 안에 있으면 그 repo 에
 # worktree 를 만들 수 있으므로 "cwd 가 git 밖이면 면제" 논리가 성립하지 않는다. 판정은 target 기준 하나로 충분하다.
