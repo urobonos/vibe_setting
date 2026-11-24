@@ -1,0 +1,13 @@
+# server 플러그인 대장 형식 예시 — 실제 파일은 ~/.claude/secrets/servers.tsv (저장소 밖, IP 포함).
+# 탭 구분 6칸 + 메모(선택). '#' 줄은 주석.
+#   이름   = server_run.py 첫 인자. 비밀 파일 <kind>@<이름>.pw 의 <이름>
+#   묶음   = develop 비밀번호 묶음 hc3|tel → server-develop-<묶음>.pw (없으면 server-develop.pw)
+#   host   = 접속 입구(포트 포워딩 공인 IP 또는 이름)
+#   방식   = su(develop → su root) | dev(develop 만) | deny(들어가지 않음) | legacy(옛 OpenSSH — 지원 안 함)
+#   환경   = prod | dev (표시·기록용 — 승인은 환경과 무관하게 매 실행 필요)
+# name	group	host	port	mode	env	note
+kr_stage	hc3	stage.example.test	60001	su	dev	한국 개발·스테이징
+kr_web001	hc3	203.0.113.10	10010	su	prod	한국 운영 웹
+gaia_jp_dev	tel	203.0.113.20	22	dev	dev	develop 만, root 없음
+kr_img	hc3	203.0.113.10	10004	legacy	prod	OpenSSH 5.3 — 접속 방식 미결
+pbx_coin_standby	tel	203.0.113.10	30003	deny	prod	정지 — 들어가지 않음

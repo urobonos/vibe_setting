@@ -1,0 +1,8 @@
+{
+  "name": "server",
+  "description": "NCP 레거시 서버(한국 hc3·일본·통화·홍스토어·이미지) 작업 — 이름 기반 접속층(develop → su root, paramiko) + 재시도 잠금·금지 패턴·승인 기록 강제 + 우회·비밀 열람 차단 hook. AWS 글로벌은 hongcafe:prod-debug",
+  "version": "0.1.0",
+  "author": {
+    "name": "박재영"
+  }
+}

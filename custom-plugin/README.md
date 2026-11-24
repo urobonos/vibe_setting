@@ -1,6 +1,6 @@
 # custom-plugin — 플러그인 생성·수정 가이드
 
-`pv-local` 마켓플레이스(`.claude-plugin/marketplace.json`, directory source)의 플러그인 5종: `backend` · `git` · `hongcafe` · `taskflow` · `tools`.
+`pv-local` 마켓플레이스(`.claude-plugin/marketplace.json`, directory source)의 플러그인 6종: `backend` · `git` · `hongcafe` · `server` · `taskflow` · `tools`.
 공식 기준 = [플러그인에 컴포넌트 추가하기](https://code.claude.com/docs/ko/plugins/components) · [manifest 참조](https://code.claude.com/docs/ko/plugins/manifest-reference).
 
 ## 1. 디렉토리 레이아웃 (공식 기본 위치)

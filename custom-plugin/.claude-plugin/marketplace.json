@@ -28,6 +28,11 @@
       "name": "backend",
       "source": "./backend",
       "description": "백엔드 공통 기술 — 언어·DB(php8/mysql8/query-tuning) + API 계약(api-spec-audit/sns-oauth) + 디버깅(debug-skill). 특정 제품에 묶이지 않는다"
+    },
+    {
+      "name": "server",
+      "source": "./server",
+      "description": "NCP 레거시 서버 작업 — 이름 기반 접속층(server_run.py) + 재시도 잠금·금지 패턴·승인 기록 + 우회·비밀 열람 차단 hook + 규칙·실행 스킬(rules/run). 작업 폴더에서만 활성"
     }
   ]
 }
