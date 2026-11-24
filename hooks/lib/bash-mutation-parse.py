@@ -30,7 +30,8 @@
 잔여 누수(추적 안 함 — Claude 가 쓰지 않는 꼴 + 다층 방어): `>& file` · 옵션이 끼인 xargs(-0 · -I) rm · timeout ·
   셸이 읽는 문자열 인자(bash -c '…' · eval '…') · 예약어 뒤 명령(do · then · else · if · while · { · ! · time 뒤의 rm —
   예약어가 명령 자리를 먹는다).
-변수는 전개하지 않는다 — `$VAR` 대상은 미해석으로 막는다(read · 조건부 대입으로 값이 달라질 수 있어 정적으로 믿지 않는다).
+변수는 같은 명령 안 단독 리터럴 절대경로 대입(조건 = literal_vars)만 그 뒤 대상에서 값으로 바꾼다.
+  그 밖의 `$VAR` 대상은 미해석으로 막는다(read · 조건부 대입 · 서브셸 · 자식 셸로 값이 달라질 수 있어 정적으로 믿지 않는다).
 잔여 오탐: cp · mv 의 원본 인자도 대상으로 센다.
 """
 import json
@@ -381,6 +382,54 @@ def flatten(s, shell=False):
     return ''.join(parts) + ''.join('\n' + x for x in extra)
 
 
+RESERVED = {'if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select',
+            'do', 'done', 'function', '{', '}', '!', '[[', ']]'}
+NAME_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)(?:\+?=|\[)')
+VARREF_RE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])')
+
+
+def literal_vars(cmd, toks):
+    """믿을 수 있는 변수만 고른다 — {이름: (값, 대입 토큰 위치)}. 하나라도 어긋나면 그 이름(또는 전부)을 믿지 않는다.
+    전부 불신: 원문에 작은따옴표 · `\\$`(셸에선 리터럴 `$N` 인데 토큰은 같아진다) · 치환류(` $( <( >( << (( —
+      안쪽 · 자식 셸 대입이 바깥 대입처럼 보인다) · 제어 예약어(if … then 안 대입이 단독 대입처럼 보인다) ·
+      명령 자리 셸 실행(bash · source · eval …).
+    이름별: 줄 머리 또는 `;` 바로 뒤 · 괄호 밖 · 다음 토큰이 `;` `&&` 끝인 단독 대입이고(env-prefix 제외),
+      값이 절대경로(~ 제외)이며 $ ` .. 공백 · 가림 글자가 없고, 이름이 S(명령 치환 자리표)가 아니며,
+      그 이름이 대입 1회 말고는 어디에도 나오지 않는다(read N · export N=… · 재대입 · N+= 를 한 규칙으로 거른다)."""
+    try:
+        if "'" in cmd or '\\$' in cmd or re.search(r'`|\$\(|<\(|>\(|<<|\(\(', cmd):
+            return {}
+        if any(t in RESERVED for t in toks):
+            return {}
+        cand = {}
+        count = {}
+        depth = 0
+        at_cmd = True
+        for i, t in enumerate(toks):
+            if t in OPS:
+                depth += (t == '(') - (t == ')')
+                at_cmd = True
+                continue
+            m = NAME_RE.match(t)
+            name = m.group(1) if m else (t if re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', t) else None)
+            if name:
+                count[name] = count.get(name, 0) + 1
+            if at_cmd and (t in SHELLS or t in SHELL_CMDS):
+                return {}
+            if m and at_cmd:
+                val = t[len(name) + 1:]
+                nxt = toks[i + 1] if i + 1 < len(toks) else ';'
+                if (t[len(name)] == '=' and (i == 0 or toks[i - 1] == ';') and depth == 0
+                        and nxt in (';', '&&') and is_abs(val) and not val.startswith('~')
+                        and not re.search(r'[$`\s-]|\.\.', val) and name != 'S'):
+                    cand[name] = (val, i)
+                continue                 # 대입 뒤도 명령 자리(env-prefix)
+            at_cmd = False
+        return {k: v for k, v in cand.items() if count.get(k) == 1}
+    except Exception:
+        return {}
+
+
 def main():
     try:
         cmd = (json.load(sys.stdin).get('tool_input') or {}).get('command') or ''
@@ -391,6 +440,7 @@ def main():
         toks = split_ops(list(lx))
     except (ValueError, RecursionError):
         out(True, [], True)
+    lv = literal_vars(cmd, toks)
     hit = False
     at_cmd = True
     cur_mut = False
@@ -401,8 +451,13 @@ def main():
     cd_base = None                      # `cd 절대경로 &&` 가 확정한 기준 디렉토리
     cd_lost = False                     # 위치를 알 수 없는 cd 이후
 
-    def add_target(t):
+    def add_target(t, pos):
         nonlocal unres
+        if lv:
+            def sub(m):
+                v = lv.get(m.group(1) or m.group(2))
+                return v[0] if v and v[1] < pos else m.group(0)   # 대입보다 앞선 사용은 그대로 둔다
+            t = VARREF_RE.sub(sub, t)
         if is_abs(t) or '$' in t:
             targets.append(t)
         elif cd_base is not None:
@@ -429,7 +484,7 @@ def main():
                 continue
             hit = True
             if tgt:
-                add_target(tgt)
+                add_target(tgt, i + 1)
                 skip = True
             else:
                 unres = True            # 끝에 붙은 리다이렉트 — 대상 미상
@@ -477,7 +532,7 @@ def main():
         if cur_mut:
             if t == '--' or t.startswith('-'):
                 continue
-            add_target(t)
+            add_target(t, i)
             need_tgt = False
     if need_tgt:
         unres = True
