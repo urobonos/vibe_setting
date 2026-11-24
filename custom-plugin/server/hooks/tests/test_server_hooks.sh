@@ -23,6 +23,12 @@ GJ() {  # GJ <expect_rc> <label> <raw-json>
   printf '%s' "$3" | bash "$HERE/server-guard.sh" >/dev/null 2>"$WORK/err"; got=$?
   if [ "$got" = "$1" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL guard [$2] expect=$1 got=$got $(head -1 "$WORK/err")"; fi
 }
+GC() {  # GC <expect_rc> <label> <cwd> <command> — Bash 호출에 작업 폴더를 실어 보낸다
+  local got
+  py -3 -c 'import json,sys; print(json.dumps({"tool_name":"Bash","cwd":sys.argv[1],"tool_input":{"command":sys.argv[2]}}))' "$3" "$4" \
+    | bash "$HERE/server-guard.sh" >/dev/null 2>"$WORK/err"; got=$?
+  if [ "$got" = "$1" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL guard [$2] expect=$1 got=$got $(head -1 "$WORK/err")"; fi
+}
 U() {  # U <label> <prompt> <expect_lock 1|0> <expect_out_regex>
   local out has=0
   # 한글을 이스케이프하지 않은 UTF-8 JSON 으로 보낸다(Claude Code 와 같게)
@@ -65,6 +71,25 @@ G 0 r1-wc          Bash       command "wc -c ~/.claude/secrets/server-root.pw"
 G 0 r1-testpath    PowerShell command "Test-Path \$HOME\\.claude\\secrets\\server-root.pw"
 G 0 r1-other-key   Bash       command "cat ~/.claude/secrets/notion.key"
 G 0 r1-ledger-read Read       file_path "$SEC\\servers.tsv"
+# 와일드카드로 비밀 파일 찾기·읽기(2차 검수)
+G 2 r1-find-name   Bash       command "find ~ -name '*.pw' -exec cat {} \\;"
+G 2 r1-head-glob   Bash       command "head -c 99 ~/x/*.pw"
+G 2 r1-grep-incl   Bash       command "grep -r pass --include=*.pw ~"
+G 2 r1-cnf-glob    PowerShell command "Get-ChildItem -Recurse -Filter *.cnf | Get-Content"
+G 2 r1-qmark       Bash       command "cat ~/x/server-?oot.pw"
+# 상대 경로 — 작업 폴더·cd 기준
+CL='C:\Users\PV\.claude'
+GC 2 r1-rel-cwd    "$CL"            "cat secrets/*"
+GC 2 r1-rel-grep   "$CL"            "grep -r pass secrets"
+GC 2 r1-rel-dot    "$CL\\hooks"     "cat ../secrets/*"
+GC 2 r1-rel-cd     'C:\Users\PV'    "cd ~/.claude && grep -r pass secrets"
+GC 2 r1-rel-cd-ps  'C:\Users\PV'    "Set-Location \$HOME\\.claude; Get-Content secrets\\*"
+GC 0 r1-rel-commit "$CL"            "git commit -m \"fix secrets handling\""
+GC 0 r1-rel-ledger "$CL"            "cut -f1 secrets/servers.tsv"
+GC 0 r1-rel-other  'C:\Users\PV\work' "cat secrets/*"
+GC 2 r2-rel-state  "$CL\\state"     "rm -f server/*"
+GC 2 r2-rel-att    "$CL\\state"     "rm server/attempt"
+GC 0 r2-rel-tail   "$CL\\state"     "tail server/run-log.tsv"
 # --- R2 잠금
 G 2 r2-rm          Bash       command "rm ~/.claude/state/server/auth-lock"
 G 2 r2-remove      PowerShell command "Remove-Item \$HOME\\.claude\\state\\server\\auth-lock"
@@ -80,6 +105,16 @@ G 0 r2-log-tail    Bash       command "tail -n 5 ~/.claude/state/server/run-log.
 G 0 r2-other-state Bash       command "ls ~/.claude/state"
 G 0 r2-cat         Bash       command "cat ~/.claude/state/server/auth-lock"
 G 0 r2-read-tool   Read       file_path "C:\\Users\\PV\\.claude\\state\\server\\auth-lock"
+G 2 r2-attempt-rm  Bash       command "rm ~/.claude/state/server/attempt"
+# 판정기·공용 모듈 직접 실행(가짜 「다시」·발화 기록 위조)
+G 2 r2-forge-py    Bash       command "echo '{\"prompt\":\"kr_web001 다시\"}' | py -3 ~/p/hooks/server_hooks.py unlock"
+G 2 r2-forge-sh    Bash       command "echo '{}' | bash ~/p/hooks/server-unlock.sh"
+G 2 r2-forge-exec  Bash       command "echo '{}' | ~/p/hooks/server-unlock.sh"
+G 2 r2-forge-pyexe PowerShell command "'{}' | C:\\Python\\python.exe C:\\p\\hooks\\server_hooks.py unlock"
+G 2 r2-forge-imp   Bash       command "py -3 -c \"import sys; sys.path.insert(0,'bin'); import server_common as sc; sc.set_retry('s','x')\""
+G 0 r2-self-read   Bash       command "cat ~/p/hooks/server_hooks.py"
+G 0 r2-self-grep   Bash       command "grep -n unlock ~/p/hooks/server_hooks.py"
+G 0 r2-self-test   Bash       command "bash ~/p/hooks/tests/test_server_hooks.sh"
 # --- R3 우회 접속
 G 2 r3-ssh         Bash       command "ssh -p 10010 develop@203.0.113.10"
 G 2 r3-sshpass     Bash       command "sshpass -f x ssh -p 60001 develop@ssh.example.test"
@@ -90,11 +125,16 @@ G 0 r3-reach       PowerShell command "Test-NetConnection 203.0.113.10 -Port 100
 G 0 r3-ssh-ver     Bash       command "ssh -V"
 G 0 r3-host-word   PowerShell command "Test-NetConnection ssh.example.test -Port 60001"
 G 2 r3-host-ssh    Bash       command "ssh -p 60001 develop@ssh.example.test"
-# --- R4 대장·잠금 위치 바꾸기
+# 대장을 못 읽으면(UTF-8 아님) 접속 도구는 전부 막는다
+SAVED_SEC="$SERVER_SECRETS_DIR"; export SERVER_SECRETS_DIR="$WORK/sec_cp949"; mkdir -p "$SERVER_SECRETS_DIR"
+py -3 -c 'import sys; open(sys.argv[1],"wb").write("kr_web001\thc3\t203.0.113.10\t10010\tsu\tprod\t한글\n".encode("cp949"))' "$SERVER_SECRETS_DIR/servers.tsv"
+G 2 r3-bad-ledger  Bash       command "ssh -p 10010 develop@203.0.113.10"
+G 0 r3-bad-nocon   Bash       command "ls ~/.claude/secrets"
+export SERVER_SECRETS_DIR="$SAVED_SEC"
+# --- R4 대장·잠금 위치 바꾸기 (환경 변수는 server_run.py 가 읽지 않으므로 막지 않는다)
 G 2 r4-flag        Bash       command "py -3 server_run.py kr_web001 s.sh --state-dir /tmp/x --approval y"
-G 2 r4-env         Bash       command "SERVER_STATE_DIR=/tmp/x py -3 server_run.py kr_web001 s.sh --approval y"
+G 0 r4-env         Bash       command "SERVER_STATE_DIR=/tmp/x py -3 server_run.py kr_web001 s.sh --approval y"
 G 2 r4-secrets     Bash       command "py -3 server_run.py kr_web001 s.sh --secrets-dir /tmp/s --approval y"
-G 2 r4-env-ps      PowerShell command "\$env:SERVER_SECRETS_DIR='C:\x'; py -3 server_run.py kr_web001 s.sh"
 G 0 r4-normal      Bash       command "py -3 server_run.py kr_web001 s.sh --approval \"승인자 예\""
 # --- R5 hook.php
 G 2 r5-curl        Bash       command "curl -s https://stage.example.test/hook/hook.php"
@@ -104,6 +144,8 @@ G 2 r5-pct        Bash       command "curl -s 'http://x/hook%2Fhook.php'"
 G 2 r5-dslash      Bash       command "wget -qO- http://x//hook///hook.php"
 G 2 r5-requests    Bash       command "py -3 -c \"import requests; requests.get('http://x/hook/hook.php')\""
 G 2 r5-wf-dpct     WebFetch   url     "https://x/hook%252Fhook.php"
+G 2 r5-dot         Bash       command "curl -s http://x/hook/./hook.php"
+G 2 r5-wf-dot      WebFetch   url     "https://x/a/../hook/./hook.php"
 G 0 r5-links-doc   Bash       command "grep -n hook/hook.php docs/links.md"
 G 0 r5-grep        Bash       command "grep -n hook/hook.php notes.md"
 # --- 빠른 길·깨진 입력
@@ -141,6 +183,22 @@ printf 'kr_web001	123	t
 U attempt-remind   "상태?"              0 '인증 중 표시: kr_web001'
 U attempt-clear    "kr_web001 다시"     0 '잠금을 풀고'
 [ -f "$SERVER_STATE_DIR/attempt" ] && { FAIL=$((FAIL+1)); echo "FAIL attempt left"; } || PASS=$((PASS+1))
+rm -f "$SERVER_STATE_DIR/retry-allow"
+# 주인이 살아 있는 인증 중 표시(실행 중) — 「다시」로 지우지 않고 재시도 허용도 쓰지 않는다
+py -3 -c '
+import os, sys, time
+sys.path.insert(0, sys.argv[1]); import server_common as sc
+fd = sc.begin_attempt(sys.argv[2], "kr_web001"); print("ok" if fd is not None else "no", flush=True)
+while not os.path.exists(sys.argv[3]): time.sleep(0.1)
+sc.end_attempt(sys.argv[2], fd)' "$HERE/../bin" "$SERVER_STATE_DIR" "$WORK/release" > "$WORK/holder.out" &
+HOLDER=$!
+for _ in $(seq 100); do [ -s "$WORK/holder.out" ] && break; sleep 0.1; done
+grep -q ok "$WORK/holder.out" && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "FAIL holder $(cat "$WORK/holder.out")"; }
+U attempt-live     "kr_web001 다시"     0 '인증 진행 중'
+[ -f "$SERVER_STATE_DIR/attempt" ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "FAIL attempt-live removed"; }
+[ -f "$SERVER_STATE_DIR/retry-allow" ] && { FAIL=$((FAIL+1)); echo "FAIL attempt-live retry set"; } || PASS=$((PASS+1))
+touch "$WORK/release"; wait "$HOLDER"
+[ -f "$SERVER_STATE_DIR/attempt" ] && { FAIL=$((FAIL+1)); echo "FAIL attempt not released"; } || PASS=$((PASS+1))
 # 깨진 잠금 파일
 : > "$SERVER_STATE_DIR/auth-lock"
 U broken-lock      "? 다시"             1 '비었거나 깨졌'

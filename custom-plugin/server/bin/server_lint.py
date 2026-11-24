@@ -9,12 +9,15 @@ here-document 본문은 보지 않는다. 목적은 실수 방지이고, 주 방
 """
 import os
 import re
-import urllib.parse
+
+import server_common as sc
 
 OK_TARGETS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/fd/1", "/dev/fd/2"}
 RESERVED = {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac", "time",
             "coproc"}
-SKIP_WHOLE = {"for", "select", "case", "function"}
+SKIP_WHOLE = {"for", "select", "case"}
+# sed 쓰기: `w 파일` 명령(주소·; 뒤) · `s///w 파일` 플래그
+SED_W_RE = re.compile(r"(?:(?:^|[;\n{}$!\d])\s*|/[gpiImMe0-9]*\s*)[wW]\s+(\S+)")
 REDIR_OPS = ["&>>", "<<<", "<<-", "&>", "<<", "<>", ">>", ">|", ">&", "<&", ">", "<"]
 CTRL_OPS = [";;&", ";;", ";&", "&&", "||", "|&", "|", ";", "&", "(", ")"]
 ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\[[^]]*\])?\+?=")
@@ -148,6 +151,7 @@ class Linter:
         """i 에서 $(( / $( / ` / <( 로 시작하면 처리하고 (새 i, 새 line), 아니면 None."""
         if text.startswith("$((", i):
             j = self.match_paren(text, i + 1, line)
+            self.arith(text, i + 3, j - 2, line, depth)
             buf.append("$((…))")
             return j, line + text.count("\n", i, j)
         if text.startswith("$(", i) or (text[i] in "<>" and text.startswith("(", i + 1)):
@@ -161,6 +165,19 @@ class Linter:
             buf.append("`…`")
             return j, line + text.count("\n", i, j)
         return None
+
+    def arith(self, text, start, end, line, depth):
+        """산술 본문은 명령이 아니지만(> 는 비교) 그 안의 $( )·백틱은 bash 가 실행한다 — 그것만 들어가 본다."""
+        k = start
+        while k < end:
+            if text.startswith("$(", k) or text[k] == "`":
+                r = self.subst(text, k, line, depth, [])
+                if r:
+                    k, line = r
+                    continue
+            if text[k] == "\n":
+                line += 1
+            k += 1
 
     def dquote(self, text, i, line, depth, buf):
         n = len(text)
@@ -254,8 +271,9 @@ class Linter:
                 flush()
                 i += 1
                 continue
-            if c == "(" and buf is None and text.startswith("((", i):  # 산술 (( )) — 명령 아님
+            if c == "(" and buf is None and text.startswith("((", i):  # 산술 (( )) — 명령 아님(안의 $( ) 만 본다)
                 j = self.match_paren(text, i, line)
+                self.arith(text, i + 2, j - 2, line, depth)
                 line += text.count("\n", i, j)
                 i = j
                 continue
@@ -305,6 +323,9 @@ class Linter:
         while k < len(w):
             if w[k] in SKIP_WHOLE:
                 return
+            if w[k] == "function":  # `function f { cmd; }` — 키워드·이름만 건너뛰고 본문 첫 명령은 본다
+                k += 2
+                continue
             if w[k] in RESERVED or ASSIGN_RE.match(w[k]):
                 k += 1
                 continue
@@ -425,13 +446,17 @@ class Linter:
             if any(a.startswith("--in-place") for a in args) or any(
                     "i" in _short(a) for a in args if not a.startswith(("-e", "-f", "-l"))):
                 h("sed -i(파일 수정)")
+            for prog in self.sed_scripts(args):
+                if any(m.group(1) not in OK_TARGETS for m in SED_W_RE.finditer(prog)):
+                    h("sed w(파일 쓰기)")
+                    break
         elif b == "perl":
             for a in args:
                 s = _short(a)
                 if s and s[0] not in "MmIeExX" and "i" in re.split("[eE]", s)[0]:
                     h("perl -i(파일 수정)")
         elif b == "sort":
-            if any(a.startswith(("-o", "--output")) for a in args):
+            if any(a.startswith("--output") or "o" in _short(a) for a in args):  # -o · -uo · -no/tmp/x
                 h("sort -o(파일 쓰기)")
         elif b == "uniq":
             if len([a for a in args if not a.startswith("-")]) >= 2:
@@ -685,13 +710,29 @@ class Linter:
                 if ch in takes:
                     break
 
+    @staticmethod
+    def sed_scripts(args):
+        """sed 스크립트 인자: -e/--expression 값들, 없으면 첫 비옵션 인자."""
+        out, it, explicit = [], iter(range(len(args))), False
+        for k in it:
+            a = args[k]
+            if a in ("-e", "--expression") or (_short(a).endswith("e") and not a.startswith("--")):
+                explicit = True
+                if k + 1 < len(args):
+                    out.append(args[k + 1])
+                    next(it, None)
+            elif a.startswith("--expression="):
+                explicit = True
+                out.append(a.split("=", 1)[1])
+            elif a in ("-f", "--file", "-l", "--line-length"):
+                next(it, None)
+            elif not a.startswith("-") and not explicit and not out:
+                out.append(a)
+        return out
+
     def hook_url(self, args, line):
         for a in args:
-            s = a
-            for _ in range(3):
-                s = urllib.parse.unquote(s)
-            s = re.sub(r"/+", "/", s.replace("\\", "/")).lower()
-            if "hook/hook.php" in s:
+            if "hook/hook.php" in sc.hook_php_url(a):
                 self.hit(line, "hook.php URL 호출(배포가 돌 수 있음 — 00 §3-1)")
 
 

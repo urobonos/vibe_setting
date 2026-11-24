@@ -16,6 +16,7 @@ tdev`thc3`t127.0.0.1`t2222`tdev`tdev
 tdeny`thc3`t127.0.0.1`t2222`tdeny`tdev
 tleg`thc3`t127.0.0.1`t2222`tlegacy`tprod
 t30003`thc3`t127.0.0.1`t30003`tsu`tprod
+tpk`thc3`t127.0.0.1`t2223`tsu`tdev
 "@
 function NewSec($name, $files, $enc = "ascii") {
   $d = Join-Path $work $name; New-Item -ItemType Directory $d | Out-Null
@@ -55,6 +56,7 @@ Set-Content "$work\s_read.sh"  "read x`necho AFTER_READ" -Encoding ascii
 Set-Content "$work\s_bad.sh"   "echo x > /tmp/leak`nnginx -T" -Encoding ascii
 Set-Content "$work\s_dq.sh"    "V=`"`$(mktemp)`"" -Encoding ascii
 Set-Content "$work\s_big.sh"   ("echo BIG_START`n" + (("# " + ("x" * 98) + "`n") * 850) + "echo BIG_END") -Encoding ascii
+Set-Content "$work\s_cr.sh"    "echo a`r# ; echo b" -Encoding ascii -NoNewline
 Set-Content "$work\s_huge.sh"  ("echo H`n" + (("# " + ("y" * 98) + "`n") * 3000)) -Encoding ascii
 
 $results = @(); $alltext = ""
@@ -77,6 +79,10 @@ function Mk($name, $script, $secdir) { return @($name, "$work\$script", "--secre
 T "24 usage-no-script"   14 @("t")                                  "USAGE" | Out-Null
 T "24b usage-abbrev"     14 @("t", "$work\s_ok.sh", "--appr", "x")  "USAGE" | Out-Null
 T "25 script-missing"    14 (Mk "t" "nope.sh" $sec)                 "SCRIPT UNREADABLE" | Out-Null
+T "25b script-lone-cr"   14 (Mk "t" "s_cr.sh" $sec)                 "LONE CR" | Out-Null
+$sec9 = Join-Path $work "sec_badport"; New-Item -ItemType Directory $sec9 | Out-Null
+Set-Content "$sec9\servers.tsv" ("t`thc3`t127.0.0.1`t2222`tsu`tdev`nt95539`thc3`t127.0.0.1`t95539`tsu`tprod") -Encoding ascii
+T "17b ledger-port-range" 13 (Mk "t" "s_ok.sh" $sec9)             "port" | Out-Null
 T "17 unknown-name"      13 (Mk "nope"   "s_ok.sh" $sec)  "LEDGER UNKNOWN" | Out-Null
 T "18 deny-mode"         13 (Mk "tdeny"  "s_ok.sh" $sec)  "LEDGER DENIED" | Out-Null
 T "19 legacy-mode"       13 (Mk "tleg"   "s_ok.sh" $sec)  "LEGACY UNSUPPORTED" | Out-Null
@@ -87,6 +93,16 @@ T "16 approval-missing"  12 @("t", "$work\s_ok.sh", "--secrets-dir", $sec) "APPR
 T "22 approval-not-said" 12 (Mk "t" "s_ok.sh" $sec)       "APPROVAL NOT FOUND" | Out-Null
 Say $APPROVAL | Out-Null
 T "23 approval-short"    12 @("t", "$work\s_ok.sh", "--secrets-dir", $sec, "--approval", "yes") "APPROVAL NOT FOUND" | Out-Null
+Say "t nginx check please" | Out-Null
+T "23b approval-no-yes"  12 @("t", "$work\s_ok.sh", "--secrets-dir", $sec, "--approval", "t nginx check") "APPROVAL NOT A YES" | Out-Null
+# a dead "attempt" marker (owner gone) blocks everything until "<name> again"; the again-run clears retry even if it stops early
+New-Item -ItemType Directory $state -Force | Out-Null
+Set-Content (Join-Path $state "attempt") "t`t99999`tx" -Encoding ascii
+T "32 attempt-dead"      10 (Mk "tdev" "s_ok.sh" $sec)  "AUTH INTERRUPTED t" | Out-Null
+Say ("t " + [char]0xB2E4 + [char]0xC2DC) | Out-Null
+Check "32b dead-cleared" ((-not (Test-Path (Join-Path $state "attempt"))) -and (Test-Path (Join-Path $state "retry-allow"))) ""
+T "32c retry-run-stops"   9 (Mk "t" "s_ok.sh" $sec4)    "SECRET MISSING" | Out-Null
+Check "32d retry-used" (-not (Test-Path (Join-Path $state "retry-allow"))) ""
 T "05b huge-refused"      8 (Mk "t" "s_huge.sh" $sec)     "PAYLOAD TOO LARGE" | Out-Null
 T "08 secret-missing"     9 (Mk "t" "s_ok.sh" $sec4)      "SECRET MISSING" | Out-Null
 T "27 secret-utf16"       9 (Mk "t" "s_ok.sh" $sec8)      "SECRET BAD" | Out-Null
@@ -96,6 +112,8 @@ StartSshd "echo 'echo please change your password:' >> /home/develop/.bashrc &&"
 $o = T "10 unknown-hostkey"   6 (Mk "t" "s_ok.sh" $sec) "HOSTKEY UNKNOWN"
 $fp = [regex]::Match($o, "SHA256:[A-Za-z0-9+/]+").Value
 T "11 wrong-fp"           6 ((Mk "t" "s_ok.sh" $sec) + @("--trust-fp","SHA256:AAAAwrong")) "HOSTKEY UNKNOWN" | Out-Null
+T "11b fp-not-said"      12 ((Mk "t" "s_ok.sh" $sec) + @("--trust-fp",$fp)) "TRUST NOT CONFIRMED" | Out-Null
+Say ("fingerprint ok " + $fp) | Out-Null
 T "01 ok-trust-fp"        0 ((Mk "t" "s_ok.sh" $sec) + @("--trust-fp",$fp)) "WHO=root" | Out-Null
 T "01b ok-known+banner"   0 (Mk "t" "s_ok.sh" $sec)    "### RC 0" | Out-Null
 T "07 dev-mode"           0 (Mk "tdev" "s_ok.sh" $sec) "WHO=develop" | Out-Null
@@ -152,9 +170,26 @@ T "14 hostkey-changed"    6 (Mk "t" "s_ok.sh" $sec) "HOSTKEY CHANGED" | Out-Null
 $sec5 = NewSec "sec_ok2" @{ "server-develop.pw"=$DEV; "server-root.pw"=$ROOT }
 $o2 = & py -3 $run @(Mk "t" "s_ok.sh" $sec5) --state-dir $state 2>&1 | Out-String
 $fp2 = [regex]::Match($o2, "SHA256:[A-Za-z0-9+/]+").Value
+Say $fp2 | Out-Null
 T "13 su-ok-no-begin"     7 ((Mk "t" "s_ok.sh" $sec5) + @("--trust-fp",$fp2)) "NO BEGIN after su" | Out-Null
 T "13b locked-no-begin"  10 (Mk "t" "s_ok.sh" $sec5) "AUTH LOCKED t SU?" | Out-Null
+ClearLock
 docker rm -f srvrun-sshd | Out-Null
+
+# --- server without password auth: the password must not be sent at all (auth_none first)
+docker rm -f srvrun-sshd-pk 2>$null | Out-Null
+docker run -d --name srvrun-sshd-pk -p 127.0.0.1:2223:22 alpine:3.20 sh -c "apk add --no-cache openssh bash >/dev/null && ssh-keygen -A && adduser -D -s /bin/bash develop && echo 'develop:$DEV' | chpasswd && /usr/sbin/sshd -D -e -o LogLevel=DEBUG1 -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no" | Out-Null
+for($i=0;$i -lt 40;$i++){ if((docker exec srvrun-sshd-pk sh -c "pgrep sshd" 2>$null)){break}; Start-Sleep 2 }
+$o3 = & py -3 $run @(Mk "tpk" "s_ok.sh" $sec) --state-dir $state 2>&1 | Out-String
+$fp3 = [regex]::Match($o3, "SHA256:[A-Za-z0-9+/]+").Value
+Say $fp3 | Out-Null
+T "31 auth-method-pubkey" 5 ((Mk "tpk" "s_ok.sh" $sec) + @("--trust-fp",$fp3)) "AUTH METHOD" | Out-Null
+# sshd debug1 logs "userauth-request ... method <m>" per attempt: none must appear (control), password must not
+$pkLog = docker logs srvrun-sshd-pk 2>&1 | Out-String
+$pkNone = ([regex]::Matches($pkLog, "method none")).Count
+$pkPw = ([regex]::Matches($pkLog, "method password")).Count
+Check "31b no-password-sent" ($pkNone -ge 1 -and $pkPw -eq 0 -and -not (Test-Path (Join-Path $state "auth-lock"))) "none=$pkNone password=$pkPw"
+docker rm -f srvrun-sshd-pk | Out-Null
 
 $log = Get-Content (Join-Path $state "run-log.tsv") -Raw
 $prompts = Get-Content (Join-Path $state "prompts.jsonl") -Raw

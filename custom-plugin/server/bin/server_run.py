@@ -6,13 +6,14 @@ usage: server_run.py <이름> <script...> --approval "<사용자 발화 그대�
 인계 묶음 03 의 run_one_nt.sh + run_su3.exp + pw_get.sh 를 대체한다. 서버로 보내는 스크립트는 그대로 쓴다.
 끝 코드 표와 대응은 skills/run/SKILL.md §6 하나에만 둔다.
 
-순서: 인자·스크립트 → 대장 → 잠금 → 금지 패턴 → 승인 문구 → 크기 → 비밀 → 기록 → 인증 → 실행
+순서: 인자 → 대장 → 잠금 → 스크립트 → 금지 패턴 → 승인 문구 → 크기 → 비밀 → 기록 → 인증 → 실행
 - 대장 `servers.tsv`(secrets 폴더, 저장소 밖). 방식 su|dev 만 접속하고, 대장 형식 오류가 한 줄이라도 있으면 아무 데도 안 간다.
 - 인증은 1회만. 인증 결과가 실패이거나 불확실하면 잠근다(state/auth-lock). 잠금은 사용자 발화 「<이름> 다시」만 푼다.
-  인증 진행 중 표시(state/attempt, O_EXCL)로 동시 실행을 막고, 도중에 죽은 실행은 그 표시가 남아 잠긴 쪽으로 둔다.
-- 승인 문구는 최근 60분 사용자 발화(state/prompts.jsonl, UserPromptSubmit hook 이 기록)에 있어야 한다.
+  인증 진행 중 표시(state/attempt, O_EXCL + 주인 OS 잠금)로 동시 인증을 막고, 인증이 끝나면 지운다.
+  도중에 죽은 실행은 그 표시가 남아 잠긴 쪽으로 둔다. 비밀번호는 서버가 password 방식을 받을 때만 보낸다(auth_none 먼저).
+- 승인 문구는 승인 낱말(예·진행·시작·실행·승인)이 든 최근 60분 사용자 발화(state/prompts.jsonl, UserPromptSubmit hook 이 기록)여야 한다.
 - 비밀은 메모리로만 읽는다(argv·env·로그·화면 없음). 서버에 파일을 만들지 않는다(base64 → bash -c 인자, stdin=/dev/null).
-- 호스트 키는 server_known_hosts 에 있는 것만. 처음 보는 키는 --trust-fp 가 같을 때만 등록.
+- 호스트 키는 server_known_hosts 에 있는 것만. 처음 보는 키는 --trust-fp 가 같고, 사용자가 그 지문을 대화창에 붙여 넣었을 때만 등록.
 - 옛 OpenSSH(이미지 서버 5.3)는 지원하지 않는다: paramiko 5.x 에 ssh-rsa 호스트 키·sha1 키 교환이 없다(대장 방식 legacy).
 """
 import argparse
@@ -77,16 +78,21 @@ def pick_server(sdir, name):
 
 
 def gate(state, name):
+    """→ 이 실행이 「다시」 허용으로 들어가는지."""
     locks = sc.read_locks(state)
     if locks:
         info = "; ".join(" ".join(r) for r in locks)
         die(10, f"### AUTH LOCKED {info} — 사용자가 「<이름> 다시」라고 하기 전에는 어느 서버도 접속하지 않는다")
     att = sc.read_attempt(state)
     if att is not None:
-        die(10, f"### AUTH IN PROGRESS {' '.join(att)} — 다른 실행이 인증 중이거나 도중에 끊겼다. 보고만 한다")
+        if sc.attempt_alive(state):
+            die(10, f"### AUTH IN PROGRESS {' '.join(att)} — 다른 실행이 인증 중이다. 그 실행이 끝난 뒤 다시")
+        die(10, f"### AUTH INTERRUPTED {' '.join(att)} — 앞 실행이 인증 도중 끊겼다(결과 모름). "
+                f"사용자가 「{att[0]} 다시」라고 해야 풀린다")
     allow = sc.read_retry(state)
     if allow is not None and allow != name:
         die(10, f"### RETRY ONLY {allow} — 「다시」는 {allow} 1회에만 준 허용이다")
+    return allow == name
 
 
 def read_scripts(paths):
@@ -101,6 +107,8 @@ def read_scripts(paths):
             text = raw.decode("utf-8-sig").replace("\r\n", "\n")
         except UnicodeDecodeError:
             die(14, f"### SCRIPT NOT UTF-8 {os.path.basename(p)}")
+        if "\r" in text:  # bash 에선 낱말 글자, 금지 패턴 검사에선 공백 — 둘이 다르게 읽는다
+            die(14, f"### SCRIPT LONE CR {os.path.basename(p)} (줄 끝을 LF 또는 CRLF 로)")
         bodies.append((p, text))
     return bodies
 
@@ -146,16 +154,22 @@ class Session:
     def __init__(self, state, srv):
         self.state, self.srv = state, srv
         self.uncertain = False  # 비밀번호를 보냈고 결과를 아직 모름 — 이때 예상 못 한 오류(15)면 잠근다
+        self.attempt = None     # 인증 중 표시 fd — 인증이 끝나면(성공·실패) 놓는다
+
+    def release(self):
+        if self.attempt is not None:
+            fd, self.attempt = self.attempt, None
+            sc.end_attempt(self.state, fd)
 
     def auth_fail(self, code, kind, msg):
+        sc.add_lock(self.state, self.srv["name"], kind)  # 잠금을 쓴 뒤에만 '불확실'을 내린다(쓰기 실패 시 15 쪽에서 다시 잠금)
         self.uncertain = False
-        sc.add_lock(self.state, self.srv["name"], kind)
-        sc.clear_retry(self.state)
         die(code, msg + " (재시도 금지 — 잠금. 나머지 서버도 중단하고 보고)")
 
     def auth_done(self):
         self.uncertain = False
-        sc.clear_retry(self.state)
+        sc.clear_retry(self.state, self.srv["name"])
+        self.release()
 
     def connect(self, pw, kh_path, trust_fp, timeout):
         srv = self.srv
@@ -183,19 +197,35 @@ class Session:
                 t.close()
                 die(6, f"### HOSTKEY CHANGED {key.get_name()} {fp} (중간자 가능성 — 멈추고 보고)")
         elif trust_fp == fp:
+            if sc.said_recently(self.state, fp) is None:
+                t.close()
+                die(12, f"### HOSTKEY TRUST NOT CONFIRMED {fp} (사용자가 승인자와 확인한 지문을 대화창에 붙여 넣어야 등록)")
             with open(kh_path, "a", encoding="ascii") as f:
                 f.write(f"{hname} {key.get_name()} {key.get_base64()}\n")
             print(f"hostkey registered {fp}", file=sys.stderr)
         else:
             t.close()
-            die(6, f"### HOSTKEY UNKNOWN {key.get_name()} {fp} (지문을 승인자와 확인 뒤 --trust-fp 로 1회 등록)")
+            die(6, f"### HOSTKEY UNKNOWN {key.get_name()} {fp} (지문을 승인자와 확인 뒤 사용자가 붙여 넣고 --trust-fp 로 1회 등록)")
+        # 허용 방식을 먼저 묻는다 — auth_password 는 방식이 틀려도 비밀번호를 실어 보낸 뒤에야 거절을 받는다.
+        # OpenSSH 는 첫 none 요청을 실패 횟수에 세지 않는다.
+        try:
+            t.auth_none("develop")
+            t.close()
+            die(5, "### AUTH NONE ACCEPTED (비밀번호 없이 들어가지는 서버 — 멈추고 보고)")
+        except paramiko.BadAuthenticationType as e:
+            allowed = list(e.allowed_types or [])
+        except (paramiko.SSHException, OSError, EOFError) as e:  # 비밀번호는 아직 안 보냄
+            t.close()
+            die(5, f"### CONNECT FAIL {type(e).__name__} (허용 방식 확인 중)")
+        if "password" not in allowed:
+            t.close()
+            die(5, f"### AUTH METHOD {','.join(allowed) or '?'} (password 아님 — 비밀번호를 보내지 않음, 보고)")
         self.uncertain = True
         try:
             t.auth_password("develop", pw, fallback=False)
-        except paramiko.BadAuthenticationType as e:  # 비밀번호 방식이 아님 — 비밀번호는 보내지 않았다
-            self.uncertain = False
+        except paramiko.BadAuthenticationType as e:  # 비밀번호는 이미 보냈다
             t.close()
-            die(5, f"### AUTH METHOD {','.join(e.allowed_types)} (password 아님 — 보고)")
+            self.auth_fail(2, "SSH?", f"### SSH AUTH UNCERTAIN method {','.join(e.allowed_types or [])}")
         except paramiko.AuthenticationException as e:
             t.close()
             if "timeout" in str(e).lower():
@@ -272,13 +302,15 @@ def write_log(state, rec, what):
 
 def body(a, ctx):
     srv = pick_server(a.secrets_dir, a.name)
-    gate(a.state_dir, srv["name"])
+    ctx["retry"] = gate(a.state_dir, srv["name"])
     scripts = read_scripts(a.scripts)
     hits = server_lint.lint_files(scripts)
     if hits:
         die(11, "### FORBIDDEN (읽기 조회에서 금지 — 인계 묶음 03 §6.1)\n  " + "\n  ".join(hits))
     if not a.approval.strip():
         die(12, "### APPROVAL MISSING (--approval 에 사용자 승인 발화를 그대로)")
+    if not sc.has_yes(a.approval):
+        die(12, "### APPROVAL NOT A YES (승인 낱말 예·네·진행·시작·실행·승인 이 든 사용자 발화여야 함 — 요청 문장은 승인이 아니다)")
     said = sc.approval_seen(a.state_dir, a.approval)
     if said is None:
         die(12, "### APPROVAL NOT FOUND (최근 60분 사용자 발화와 같거나 그 안의 6자 이상이어야 함 — 지어내지 않는다)")
@@ -292,15 +324,15 @@ def body(a, ctx):
     ctx["log"] = dict(name=srv["name"], env=srv["env"], approval=sc.clean(a.approval),
                       scripts=",".join(os.path.basename(p) for p, _ in scripts))
     write_log(a.state_dir, ctx["log"], "START said=" + time.strftime("%H:%M:%S", time.localtime(said)))
-    if not sc.begin_attempt(a.state_dir, srv["name"]):
+    sess = ctx["sess"] = Session(a.state_dir, srv)
+    sess.attempt = sc.begin_attempt(a.state_dir, srv["name"])
+    if sess.attempt is None:
         die(10, "### AUTH IN PROGRESS (다른 실행과 겹침 — 보고만)")
-    ctx["attempt"] = True
     if sc.read_locks(a.state_dir):  # 앞 검사와 표시 사이에 다른 실행이 잠갔을 수 있다(잠금을 쓴 뒤 표시를 지우므로 보인다)
         die(10, "### AUTH LOCKED (방금 다른 실행이 잠금 — 보고만)")
 
     print(f"== {srv['name']} ({srv['env']}, {srv['mode']})", file=sys.stderr)
     deadline = ctx["t0"] + a.timeout
-    sess = ctx["sess"] = Session(a.state_dir, srv)
     t = sess.connect(dev_pw, os.path.join(a.secrets_dir, sc.KNOWN_HOSTS), a.trust_fp,
                      max(5, min(CONNECT_TIMEOUT, deadline - time.time())))
     if not use_su:
@@ -323,7 +355,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=540, help="전체 시간 한도(초). Bash 도구 한도 600초 안")
     ap.add_argument("--secrets-dir", default=sc.SECRETS_DEFAULT, help=argparse.SUPPRESS)  # 시험 전용
     ap.add_argument("--state-dir", default=sc.STATE_DEFAULT, help=argparse.SUPPRESS)  # 시험 전용
-    ctx = {"t0": time.time(), "log": None, "attempt": False, "sess": None}
+    ctx = {"t0": time.time(), "log": None, "retry": False, "sess": None}
     a = None
     try:
         a = ap.parse_args()
@@ -334,11 +366,13 @@ def main():
         print(f"### LOCAL ERROR {type(e).__name__}", file=sys.stderr)
         rc = 15
         if ctx["sess"] is not None and ctx["sess"].uncertain:
-            sc.add_lock(a.state_dir, a.name, "?")
+            sc.add_lock(a.state_dir, a.name, "?")  # 여기서도 실패하면 예외로 끝나 attempt 표시가 남는다(잠긴 쪽)
             print("### AUTH UNCERTAIN — 잠금", file=sys.stderr)
     # Ctrl-C·강제 종료는 여기 오지 않는다 → attempt 표시가 남아 잠긴 쪽으로 둔다
-    if a is not None and ctx["attempt"]:
-        sc.end_attempt(a.state_dir, a.name)
+    if ctx["sess"] is not None:
+        ctx["sess"].release()
+    if ctx["retry"]:  # 「다시」 1회는 이 실행으로 썼다(인증까지 못 갔어도) — 다른 서버를 계속 막지 않게
+        sc.clear_retry(a.state_dir, a.name)
     if ctx["log"] is not None:
         write_log(a.state_dir, ctx["log"], rc)
     sys.exit(rc)

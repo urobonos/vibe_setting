@@ -50,6 +50,11 @@ OK = {
     "tar-list": "tar tzf /backup/x.tgz | head",
     "gzip-c": "gzip -dc /var/log/x.gz | tail -1; zcat x.gz | wc -l",
     "sed-n": "sed -n '1,5p' /etc/hosts",
+    "sed-warning": "sed -n '/Warning/p; /www/p' f",
+    "sed-w-devnull": "sed -n 'w /dev/stdout' f",
+    "sort-plain-opts": "sort -u -k2 -t: f",
+    "function-ok": "function f { grep -c x f; }; f",
+    "arith-only": "(( n = $(grep -c x f) + 1 )); echo $(( n * 2 ))",
     "perl-e": "perl -ne 'print if /x/' f",
     "env-wrap": "LC_ALL=C env TZ=UTC timeout 5 nice -n 19 date",
     "command-v": "command -v rm >/dev/null && echo has",
@@ -155,6 +160,19 @@ BAD = {
     "dd": "dd if=/dev/zero of=/tmp/z count=1",
     "openssl-out": "openssl x509 -in c.pem -out /tmp/c.der",
     "nested-sh-c": "bash -c \"sh -c 'mkdir /tmp/x'\"",
+    # 2차 검수 재현
+    "function-oneline": "function f { touch /tmp/x; }; f",
+    "function-paren": "function f() { rm /tmp/x; }",
+    "arith-subst": "echo $(( $(touch /tmp/x; echo 1) + 1 ))",
+    "arith-cmd-subst": "(( $(mkdir /tmp/y; echo 0) ))",
+    "arith-backtick": "echo $(( `rm /tmp/z; echo 2` ))",
+    "sort-uo": "sort -uo /tmp/s f",
+    "sort-no-attached": "sort -no/tmp/s f",
+    "sed-w-cmd": "sed -n 'w /tmp/out' f",
+    "sed-w-addr": "sed -n '/x/w /tmp/out' f",
+    "sed-s-w-flag": "sed 's/a/b/w /tmp/out' f",
+    "sed-e-w": "sed -e 's/a/b/gw /tmp/out' f",
+    "hook-url-dot": "curl -s http://x/hook/./hook.php",
 }
 
 fail = 0
