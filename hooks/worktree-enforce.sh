@@ -51,7 +51,7 @@ _wt_real() {
   cd -P -- "$1" 2>/dev/null || return 1
   _WT_REAL="$PWD"; cd -- "$o" 2>/dev/null
 }
-# 실제 경로 d 또는 그 조상에 .git 이 있는가 — 없으면 git 도 작업 트리로 보지 않는다(GIT_DIR · GIT_WORK_TREE 미설정 시).
+# 실제 경로 d 또는 그 조상에 .git 이 있는가 — 없으면 git 도 작업 트리로 보지 않는다(GIT_DIR 미설정 시).
 _wt_git_anc() {
   local d="$1"
   while :; do
@@ -101,7 +101,7 @@ _wt_target_blocks() {
   #   rev-parse 실패는 "레포 밖" 이 아니라 판정 불능이다 — 레포 밖은 .git 조상 선판정이 이미 걸러 냈다.
   #   false 출력(.git 디렉토리 안 등)은 exit 0 이라 아래 #10 판정으로 넘어가 차단된다
   _wt_real "$d" || return 0; r="$_WT_REAL"
-  [ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}" ] && { _wt_git_anc "$r" || return 1; }
+  [ -z "${GIT_DIR:-}" ] && { _wt_git_anc "$r" || return 1; }   # GIT_WORK_TREE 단독은 레포 탐색을 바꾸지 않는다
   git -C "$r" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
   [ "$ex" = 1 ] || return 0
   # #10: 대상의 실제 경로를 그 부모 디렉토리에서 묻는다 (디렉토리 대상은 자신이 아니라 부모 레포에서)

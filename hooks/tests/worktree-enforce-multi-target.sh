@@ -95,6 +95,8 @@ mkdir -p "$N/bad"; printf 'gitdir: /nonexistent-wtmt
 check "31 손상된 .git 아래 대상"          2 "$(run_bash "touch $N/bad/x")"
 check "32 대조 — git 밖 형제"            0 "$(run_bash "touch $N/a")"
 check "33 레포 .git 디렉토리 안 (rev-parse false)" 2 "$(run_bash "touch $A/.git/zz")"
+check "34 GIT_WORK_TREE 만 설정 · git 밖 대상" 0 "$(export GIT_WORK_TREE="$A"; run_bash "touch $N/a")"
+check "35 GIT_WORK_TREE 만 설정 · 레포 대상"  2 "$(export GIT_WORK_TREE="$A"; run_bash "touch $A/src/q")"
 
 echo
 echo "===== PASS $pass / FAIL $fail / SKIP ${skip:-0} ====="
