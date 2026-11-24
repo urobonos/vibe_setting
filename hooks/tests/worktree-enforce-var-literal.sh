@@ -93,6 +93,17 @@ check "㊾ printf (-v 없음) > \$N/a.md"        0 "$(run_bash "N=$D; printf \"%
 check "㊿ 경로 안 IFS 글자 NOTIFS.md"         0 "$(run_bash "N=$D; mkdir -p \$N; echo done > \$N/NOTIFS.md")"
 check "51 cd 뒤 절대 대상"                    0 "$(run_bash "N=$D; cd $A && mkdir -p \$N/c")"
 
+echo "== 차단 — 전개 · glob 으로 만든 명령 이름 (3차 리뷰 재현분) =="
+check "52 중괄호 전개 {read,}"                2 "$(run_bash "REPLY=$D; {read,} < $A/src/f.txt; touch \$REPLY/br")"
+check "53 {declare,} N{1,}="                 2 "$(run_bash "N1=$D; {declare,} N{1,}=$A/src; touch \$N1/dc")"
+check "54 glob 명령 이름 rea?"               2 "$(run_bash "REPLY=$D; rea? < $A/src/f.txt; touch \$REPLY/gl")"
+check "55 N{1..1} 순차 전개 + test -v"       2 "$(run_bash "N1=$D; {test,} -v a\[N{1..1}=7\]; touch \$N1.t2")"
+check "56 리다이렉트 뒤 builtin >x read"     2 "$(run_bash "REPLY=$D; >x read; touch \$REPLY/rr")"
+
+echo "== 통과 — 인자 자리 builtin 낱말 · fd 리다이렉트 =="
+check "57 npm test > \$N/log"                 0 "$(run_bash "N=$D; npm test > \$N/log")"
+check "58 make test 2>&1 | tee \$N/log"       0 "$(run_bash "N=$D; make test 2>&1 | tee \$N/log")"
+
 echo
 echo "===== PASS $pass / FAIL $fail ====="
 [ "$fail" -eq 0 ]

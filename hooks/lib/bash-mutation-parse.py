@@ -33,8 +33,8 @@
 변수는 같은 명령 안 단독 리터럴 절대경로 대입(조건 = literal_vars)만 그 뒤 대상에서 값으로 바꾼다.
   그 밖의 `$VAR` 대상은 미해석으로 막는다(read · 조건부 대입 · 서브셸 · builtin · 산술로 값이 달라질 수 있어 정적으로 믿지 않는다).
   잔여 누수: 환경에서 들여온 함수(BASH_FUNC_*)가 mkdir 같은 명령 이름을 덮어 변수를 바꾸는 꼴은 보지 않는다.
-잔여 오탐: cp · mv 의 원본 인자도 대상으로 센다. 변수 치환은 보수적이라 같은 명령에 작은따옴표 · SAFE 밖 builtin
-  (export · read · [ · test …) · 다른 `$` 전개가 하나라도 있으면 리터럴로 쓴 경로와 달리 막힌다.
+잔여 오탐: cp · mv 의 원본 인자도 대상으로 센다. 변수 치환은 보수적이라 같은 명령에 작은따옴표 · 중괄호 · glob(* ? [) ·
+  명령 이름 자리의 SAFE 밖 builtin(export · read · [ · test …) · 다른 `$` 전개가 하나라도 있으면 리터럴로 쓴 경로와 달리 막힌다.
 """
 import json
 import re
@@ -398,55 +398,64 @@ SAFE_BUILTINS = {':', 'true', 'false', 'echo', 'printf', 'pwd', 'cd', 'pushd', '
                  'type', 'times', 'ulimit'}   # 셸 변수는 SPECIAL_VARS 만 건드린다(printf 는 -v 없을 때만)
 # 셸이 스스로 다시 쓰거나(대입이 무시되거나) 하는 변수 — 대입 이름으로 믿지 않는다. BASH* 는 접두로 거른다
 SPECIAL_VARS = {'_', 'PWD', 'OLDPWD', 'DIRSTACK', 'SECONDS', 'RANDOM', 'SRANDOM', 'LINENO', 'HISTCMD', 'PIPESTATUS',
-                'EPOCHSECONDS', 'EPOCHREALTIME', 'PPID', 'UID', 'EUID', 'GROUPS', 'FUNCNAME', 'SHELLOPTS'}
+                'EPOCHSECONDS', 'EPOCHREALTIME', 'PPID', 'UID', 'EUID', 'GROUPS', 'FUNCNAME', 'SHELLOPTS',
+                'REPLY', 'MAPFILE', 'OPTARG', 'OPTIND'}   # 뒤 넷 = 이름 없는 read · mapfile · getopts 가 쓴다(builtin 판정과 이중 방어)
 ASSIGN_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', re.S)
 VARREF_RE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])')
 MASKED_RE = '[' + ''.join(MASK.values()) + ']'
 # 원문에 있으면 전부 불신: 작은따옴표 · \$(셸에선 리터럴인데 토큰은 $N 과 같아진다) · 백틱 · 프로세스 치환 · heredoc ·
-# 산술 명령 · 배열 첨자/복합 대입(첨자가 산술로 평가돼 이름을 바꾼다) · IFS(따옴표 없는 $N 을 쪼갠다)
-DISTRUST_RE = re.compile(r"'|\\\$|`|<\(|>\(|<<|\(\(|\w\[|=\(|(?<![\w$])IFS(?!\w)")
-
-
-def _word_count(name, text):
-    return len(re.findall(r'(?<![\w$])(?<!\$\{)' + name + r'(?!\w)', text))
+# 산술 명령 · 복합 대입 =( · 중괄호 전개 · glob * ? [ (명령 이름을 펼쳐 만들거나 이름을 이어 붙이고, [ 는 첨자 산술) · IFS(단어 분리)
+DISTRUST_RE = re.compile(r"'|\\\$|`|<\(|>\(|<<|\(\(|=\(|(?<!\$)\{|[*?\[]|(?<![\w$])IFS(?!\w)")
+PUNCT_ONLY = re.compile(r'^[<>&|;()]+$')
 
 
 def literal_vars(cmd, toks):
     """같은 명령 안에서 값이 하나로 확정되는 변수만 고른다 — {이름: (값, 대입 토큰 위치)}. 어긋나면 그 이름(또는 전부)을 믿지 않는다.
-    전부 불신: DISTRUST_RE · 명령 첫 단어 자리 제어 예약어 · SAFE_BUILTINS 밖 builtin 토큰(printf 는 -v*) ·
-      믿는 이름의 $N · ${N} 을 지운 뒤에도 원문에 `$` 가 남음(빈 전개 끼우기 N${e}1 · 간접 $x · 특수 매개변수 $_ 를 한 규칙으로 거른다).
+    전부 불신: DISTRUST_RE · 명령 이름 자리의 제어 예약어 · SAFE_BUILTINS 밖 builtin(printf 는 -v*) · 모르는 연산자 토큰 ·
+      믿는 이름의 $N · ${N} 을 지운 뒤에도 원문에 `$` 가 남음(빈 전개 끼우기 N${e}1 · 간접 $x · $_ 를 한 규칙으로 거른다).
+      명령 이름은 DISTRUST_RE 가 전개 · glob 을 막아 토큰 그대로가 bash 가 실행할 이름이다. 인자 자리 낱말(npm test)은 보지 않는다.
     이름별: 줄 머리 또는 `;` 바로 뒤 · 괄호 밖 · 다음 토큰이 `;` `&&` 끝인 단독 대입이고(env-prefix 제외),
-      값이 절대경로(~ 제외)이며 $ ` .. 공백 · glob · 가림 글자가 없고, SPECIAL_VARS · BASH* 가 아니며,
-      그 이름이 단어로 나오는 곳이 원문과 따옴표를 푼 토큰열 양쪽에서 대입 1곳뿐이다(read N · N""1 이어 붙이기 · 재대입 · nameref)."""
+      값이 절대경로(~ 제외)이며 공백 · .. · 가림 글자가 없고, SPECIAL_VARS · BASH* 가 아니며,
+      원문에서 그 이름이 단어로 나오는 곳이 대입 1곳뿐이다(read N · x=N · R=N nameref · 재대입 · N+= 를 거른다)."""
     try:
         if DISTRUST_RE.search(cmd):
             return {}
-        for i, t in enumerate(toks):
-            head = i == 0 or toks[i - 1] in OPS      # 예약어는 명령 첫 단어에서만 예약어다(echo done 은 인자)
-            if (head and (t in RESERVED or t in ('time', 'coproc'))) or (t in BUILTINS and t not in SAFE_BUILTINS) \
-                    or (t.startswith('-v') and 'printf' in toks):
-                return {}
         cand = {}
         depth = 0
         at_cmd = True
+        skip = False
         for i, t in enumerate(toks):
+            if skip:
+                skip = False
+                continue
             if t in OPS:
                 depth += (t == '(') - (t == ')')
                 at_cmd = True
                 continue
+            if t in REDIR or t in FDDUP or t in INREDIR:
+                skip = True              # 리다이렉트와 그 피연산자는 명령 자리를 바꾸지 않는다(>x read)
+                continue
+            if t.isdigit() and i + 1 < len(toks) and (toks[i + 1] in REDIR or toks[i + 1] in FDDUP):
+                continue                 # fd 지정자
+            if PUNCT_ONLY.match(t):
+                return {}                # 모르는 연산자(<> 등) — 명령 자리 추적을 믿을 수 없다
+            if t.startswith('-v') and 'printf' in toks:
+                return {}
             m = ASSIGN_RE.match(t)
-            if m and at_cmd:
+            if at_cmd and m:
                 name, val = m.group(1), m.group(2)
                 nxt = toks[i + 1] if i + 1 < len(toks) else ';'
                 if ((i == 0 or toks[i - 1] == ';') and depth == 0 and nxt in (';', '&&')
                         and is_abs(val) and not val.startswith('~')
                         and name not in SPECIAL_VARS and not name.startswith('BASH')
-                        and not re.search(r'[$`\s*?\[]|\.\.|' + MASKED_RE, val)):
+                        and not re.search(r'\s|\.\.|' + MASKED_RE, val)):
                     cand[name] = (val, i)
                 continue                 # 대입 뒤도 명령 자리(env-prefix)
+            if at_cmd and (t in RESERVED or t in ('time', 'coproc') or (t in BUILTINS and t not in SAFE_BUILTINS)):
+                return {}
             at_cmd = False
-        joined = ' '.join(toks)
-        lv = {k: v for k, v in cand.items() if _word_count(k, cmd) == 1 and _word_count(k, joined) == 1}
+        lv = {k: v for k, v in cand.items()
+              if len(re.findall(r'(?<![\w$])(?<!\$\{)' + k + r'(?!\w)', cmd)) == 1}
         rest = VARREF_RE.sub(lambda m: '' if (m.group(1) or m.group(2)) in lv else m.group(0), cmd)
         return {} if '$' in rest else lv
     except Exception:
