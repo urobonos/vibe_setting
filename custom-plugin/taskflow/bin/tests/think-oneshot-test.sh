@@ -395,6 +395,8 @@ check "그룹 TERM(게이트 검사 중) → 비밀값 사본 남지 않음" no 
 check "그룹 TERM 뒤 레인 잠금 해제" no "$([ -d "$TMP/state/.lock" ] && echo yes || echo no)"; check "그룹 TERM 뒤 깨끗" 0 "$(dirty)"
 rm -f "$TMP/slow.mark" "$TMP/bin/md5sum"
 req m_bad "MODE: measure\nMEASURE_DIR: $TMP/elsewhere"; check "MEASURE_DIR 범위 밖 → 1" 1 "$(T m_bad)"
+( eval "$(grep -m1 '^PUB_RE=' "$SUT")"; for n in claude_iss1360_nov25.txt claude_iss1360s1_nov25.txt claude_iss1339s12_nov24.txt claude_iss1s_nov24.txt claude_iss1s0_nov24.txt claude_iss1S1_nov24.txt claude_iss1s1s2_nov24.txt claude_iss1_s1_nov24.txt; do [[ "$n" =~ $PUB_RE ]] && printf 1 || printf 0; done ) > "$TMP/pubre.txt"
+check "PUBLISH 이름 — 보완판 s<N> 허용 · 그 밖 꼴 거부" 11100000 "$(cat "$TMP/pubre.txt")"
 req p_doc "PUBLISH: claude_iss1_nov24.txt"; check "doc 모드 PUBLISH → 1" 1 "$(T p_doc)"
 
 echo "== discard =="

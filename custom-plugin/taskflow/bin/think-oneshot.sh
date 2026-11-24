@@ -74,7 +74,7 @@ LOCKLIB="$BIN_DIR/lib/regression-lock.sh"
 ALLOW_RE='^(docs/wbs/issue/.+|docs/wbs/tools/iss-domain-map\.tsv)$'
 ISS_LIST=docs/wbs/issue/ISS-LIST.md
 DMAP=docs/wbs/tools/iss-domain-map.tsv
-PUB_RE='^claude_iss[0-9]+_[a-z]{3}[0-9]{2}\.txt$'
+PUB_RE='^claude_iss[0-9]+(s[1-9][0-9]*)?_[a-z]{3}[0-9]{2}\.txt$'   # s<N> = 같은 날 보완판
 
 PY=$(command -v python 2>/dev/null || command -v python3 2>/dev/null || true)
 LANE="" LWT="" BR="" LST="" LOCKED="" GM="" run="" OWN="" PUB_ARMED="" PUB_KEEP="" PUB_BEFORE="" PUB_GATED="" PUB_TOLD="" PUB_STORED="" PUB_CHANGED="" CPID=""
@@ -366,7 +366,7 @@ parse_header() {
       *) die "MEASURE_DIR 은 $VERIFY_ROOT/<한 단계> 여야 한다: '$MD'" ;;
     esac
     [ -f "$MD/setup.sh" ] || die "MEASURE_DIR 에 setup.sh 없음: $MD"
-    local p; for p in $PUBLISH; do [[ "$p" =~ $PUB_RE ]] || die "PUBLISH 이름 꼴이 아니다: $p (claude_iss<N>_<mon><dd>.txt)"; done
+    local p; for p in $PUBLISH; do [[ "$p" =~ $PUB_RE ]] || die "PUBLISH 이름 꼴이 아니다: $p (claude_iss<N>[s<보완>]_<mon><dd>.txt)"; done
   else
     [ -z "$PUBLISH" ] || die "PUBLISH 는 measure 모드에서만"
   fi
