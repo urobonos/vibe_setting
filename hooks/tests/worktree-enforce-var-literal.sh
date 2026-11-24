@@ -109,6 +109,20 @@ check "59 입력 fd 지정자 0< 뒤 eval"          2 "$(run_bash "N=$D; 0</dev/
 check "60 X+=1 env-prefix 뒤 eval"            2 "$(run_bash "N=$D; X+=1 eval :; touch \$N/pe")"
 check "61 역슬래시 이어 붙이기 N\1"           2 "$(run_bash "N1=$D; echo N\1=x; touch \$N1/bs")"
 
+echo "== 차단 — 대상 추출 루프의 같은 어긋남 (5차 리뷰 · 기존 누수) =="
+check "62 0</dev/null rm 레포 상대경로"       2 "$(run_bash "0</dev/null rm src/f.txt")"
+check "63 X+=1 rm 레포 상대경로"              2 "$(run_bash "X+=1 rm src/f.txt")"
+
+echo "== 차단 — 연산자 뒤 줄바꿈은 이어진 줄 (5차 리뷰 재현분) =="
+check "64 false &&⏎N1=D"                      2 "$(run_bash "false &&
+N1=$D; touch \$N1.t1")"
+check "65 true ||⏎N1=D"                       2 "$(run_bash "true ||
+N1=$D; touch \$N1.t2")"
+check "66 echo |⏎N1=D"                        2 "$(run_bash "echo |
+N1=$D; touch \$N1.t3")"
+check "67 대조 — 일반 줄바꿈 뒤 대입은 통과"   0 "$(run_bash "echo a
+N1=$D; touch \$N1.t4")"
+
 echo
 echo "===== PASS $pass / FAIL $fail ====="
 [ "$fail" -eq 0 ]

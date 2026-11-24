@@ -415,7 +415,7 @@ def literal_vars(cmd, toks):
     전부 불신: DISTRUST_RE · 명령 이름 자리의 제어 예약어 · SAFE_BUILTINS 밖 builtin(printf 는 -v*) · 모르는 연산자 토큰 ·
       믿는 이름의 $N · ${N} 을 지운 뒤에도 원문에 `$` 가 남음(빈 전개 끼우기 N${e}1 · 간접 $x · $_ 를 한 규칙으로 거른다).
       명령 이름은 DISTRUST_RE 가 전개 · glob 을 막아 토큰 그대로가 bash 가 실행할 이름이다. 인자 자리 낱말(npm test)은 보지 않는다.
-    이름별: 줄 머리 또는 `;` 바로 뒤 · 괄호 밖 · 다음 토큰이 `;` `&&` 끝인 단독 대입이고(env-prefix 제외),
+    이름별: 줄 머리 또는 `;` 바로 뒤(그 `;` 앞이 연산자면 제외 — 연산자 뒤 줄바꿈은 이어진 줄) · 괄호 밖 · 다음 토큰이 `;` `&&` 끝인 단독 대입이고(env-prefix 제외),
       값이 절대경로(~ 제외)이며 공백 · .. · 가림 글자가 없고, SPECIAL_VARS · BASH* 가 아니며,
       원문과 역슬래시 · 큰따옴표를 지운 원문 양쪽에서 그 이름이 단어로 나오는 곳이 대입 1곳뿐이다
       (read N · x=N · R=N nameref · 재대입 · N+= · 역슬래시 · 빈 따옴표 이어 붙이기를 거른다)."""
@@ -450,7 +450,11 @@ def literal_vars(cmd, toks):
             if at_cmd and m:
                 name, val = m.group(1), m.group(2)
                 nxt = toks[i + 1] if i + 1 < len(toks) else ';'
-                if ((i == 0 or toks[i - 1] == ';') and depth == 0 and nxt in (';', '&&')
+                j = i - 1
+                while j >= 0 and toks[j] == ';':
+                    j -= 1               # 줄바꿈도 ';' 로 들어온다 — `&&⏎N=` 는 bash 에선 이어진 줄(조건부 · 파이프 서브셸)
+                if ((i == 0 or (toks[i - 1] == ';' and (j < 0 or toks[j] not in OPS)))
+                        and depth == 0 and nxt in (';', '&&')
                         and is_abs(val) and not val.startswith('~')
                         and name not in SPECIAL_VARS and not name.startswith('BASH')
                         and not re.search(r'\s|\.\.|' + MASKED_RE, val)):
@@ -509,8 +513,9 @@ def main():
         if skip:
             skip = False
             continue
-        if t.isdigit() and i + 1 < len(toks) and (toks[i + 1] in REDIR or toks[i + 1] in FDDUP):
-            continue                    # fd 지정자(2>/dev/null · 2>&1 의 '2')
+        if t.isdigit() and i + 1 < len(toks) and (toks[i + 1] in REDIR or toks[i + 1] in FDDUP
+                                                  or toks[i + 1] in INREDIR):
+            continue                    # fd 지정자(2>/dev/null · 2>&1 · 0< 의 숫자)
         if t in FDDUP or t in INREDIR:  # fd 복제 · 입력 리다이렉트 — 피연산자는 쓰기 대상이 아니다
             if i + 1 < len(toks):
                 skip = True
@@ -538,7 +543,7 @@ def main():
                 cd_lost = False
             continue
         if at_cmd:
-            if re.match(r'^\w+=', t):
+            if re.match(r'^\w+\+?=', t):     # X=1 · X+=1 env-prefix
                 continue
             if t == 'cd':
                 j = i + 1
