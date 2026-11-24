@@ -52,12 +52,27 @@ check "17 상대 .. 로 레포 안 (cwd git 밖)"       2 "$(run_bash "touch ../
 check "18 절대 N/.. 로 레포 안"              2 "$(run_bash "touch $N/../repo-a/src/abs")"
 check "19 대조 — .. 로 git 밖"               0 "$(run_bash "touch $N/../nogit/z")"
 
-echo "== 성능 — git 밖 대상 60개 + 레포 1개 (훅 timeout 15초) =="
+echo "== 성능 — git 밖 대상 60개 + 레포 1개: git 밖 대상에서는 git 을 부르지 않는다 =="
 many=""; for i in $(seq 1 60); do mkdir -p "$N/d$i"; many="$many $N/d$i/f"; done
-t0=$(date +%s)
-check "20 다수 대상 뒤 레포"                  2 "$(run_bash "touch$many $A/src/last")"
-el=$(( $(date +%s) - t0 ))
-check "21 다수 대상 10초 이내 (실측 ${el}s)"   1 "$([ "$el" -lt 10 ] && echo 1 || echo 0)"
+mkdir -p "$TMP/shim"; RG=$(command -v git)
+printf '#!/usr/bin/env bash
+echo x >> "%s/gitcalls"
+exec "%s" "$@"
+' "$TMP" "$RG" > "$TMP/shim/git"; chmod +x "$TMP/shim/git"
+: > "$TMP/gitcalls"; t0=$(date +%s)
+check "20 다수 대상 뒤 레포"                  2 "$(PATH="$TMP/shim:$PATH" run_bash "touch$many $A/src/last")"
+n=$(wc -l < "$TMP/gitcalls" | tr -d ' ')
+check "21 git 호출 5회 이하 (실측 ${n}회 · $(( $(date +%s) - t0 ))s 참고)" 1 "$([ "$n" -le 5 ] && echo 1 || echo 0)"
+
+echo "== 링크 — git 밖 경로가 레포를 가리킴 =="
+MSYS=winsymlinks:nativestrict ln -s "$A/src" "$N/sl" 2>/dev/null || echo "   (심볼릭 링크 생성 실패 — 개발자 모드/권한)"
+cmd //c mklink //J "$(cygpath -w "$N/jx")" "$(cygpath -w "$A/src")" >/dev/null 2>&1
+check "22 심볼릭 링크 안 (절대)"   2 "$(run_bash "touch $N/sl/s2")"
+check "23 심볼릭 링크 안 (cwd 상대)" 2 "$(run_bash "touch sl/s3")"
+check "24 정션 안"                2 "$(run_bash "touch $N/jx/j1")"
+run_edit() { printf '{"session_id":"wtmt-1","tool_name":"Edit","cwd":"%s","tool_input":{"file_path":"%s"}}' "$N" "$1" | (cd "$N" && bash "$HOOK") > "$TMP/o.txt" 2>&1; echo $?; }
+check "25 Edit 심볼릭 링크 안"      2 "$(run_edit "$N/sl/e.php")"
+check "26 Edit 정션 안 (C:/ 표기)"  2 "$(run_edit "$(cygpath -m "$N/jx/j.php")")"
 
 echo
 echo "===== PASS $pass / FAIL $fail ====="

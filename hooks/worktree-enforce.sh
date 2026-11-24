@@ -35,25 +35,21 @@ set -uo pipefail
 PAYLOAD=$(cat)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/log-helper.sh" 2>/dev/null && log_event "worktree-enforce" "enter" "pid=$$"
 
-# target 경로의 git 판정 기준 디렉토리 = **존재하는 최근접 조상**.
-# 신규 파일·신규 디렉토리는 dirname 이 아직 없을 수 있고, 그때 "repo 밖" 으로 오판하면
-# 우회 구멍이 된다. #10 면제 판정과 아래 target repo 검증이 같은 기준을 쓰게 하는 SSOT.
-_wt_nearest_dir() {
-  local d; d=$(dirname "$1")
-  while [ ! -d "$d" ] && [ "$d" != "/" ] && [ "$d" != "." ] && [ -n "$d" ]; do
-    d=$(dirname "$d")
-  done
-  printf '%s' "$d"
-}
-# 같은 판정을 fork 없이 — 결과는 _WT_ND. 대상이 수십 개일 때 대상마다 subshell·dirname 을 띄우지 않으려고 둔다.
+# target 경로의 git 판정 기준 디렉토리 = **존재하는 최근접 조상** (결과는 _WT_ND).
+# 신규 파일·신규 디렉토리는 dirname 이 아직 없을 수 있고, 그때 "repo 밖" 으로 오판하면 우회 구멍이 된다.
+# fork 없이 계산한다 — 대상이 수십 개일 때 대상마다 subshell·dirname 을 띄우면 훅 timeout 을 넘는다.
 _wt_up() { case "$1" in */*) _WT_ND="${1%/*}"; [ -z "$_WT_ND" ] && _WT_ND=/ ;; *) _WT_ND=. ;; esac; }
 _wt_nd() {
   _wt_up "${1%/}"
   while [ ! -d "$_WT_ND" ] && [ "$_WT_ND" != "/" ] && [ "$_WT_ND" != "." ]; do _wt_up "$_WT_ND"; done
 }
 # d 또는 그 조상에 .git 이 있는가 — 없으면 git 도 작업 트리로 보지 않는다(GIT_DIR · GIT_WORK_TREE 미설정 시).
+# 링크(심볼릭 · 정션)를 거친 경로는 실제 경로로 풀고 올라간다 — git 은 실제 경로에서 레포를 찾는다.
+# cd -P 는 내장이라 fork 가 없다. 판정 뒤 원래 위치로 돌아온다.
 _wt_git_anc() {
-  local d="$1"
+  local d="$1" o="$PWD"
+  cd -P -- "$d" 2>/dev/null || return 0   # 못 풀면 git 에 묻게 한다(fail-closed)
+  d="$PWD"; cd -- "$o" 2>/dev/null
   while :; do
     [ -e "$d/.git" ] && return 0
     case "$d" in */*) d="${d%/*}" ;; *) return 1 ;; esac
@@ -90,23 +86,17 @@ is_exempt_path() {
 #   dirname 부터 벗기면 cwd=레포 루트에서 부모(레포 밖)를 보고 통과한다.
 # #10 은 target 의 레포에서 dirname 기준으로 묻는다 — cwd 레포로 물으면 다른 레포 target 은 "outside repository" 로 실패하고,
 #   ignored 중첩 레포 디렉토리를 그 레포 안에서 질의하면 비면제로 뒤집힌다 (CLAUDE.md §4.3(c-2)).
-# 대상이 수십 개여도 훅 timeout(15초)을 넘지 않게: 경로 계산은 fork 없이(_wt_nd), 조상에 .git 이 없으면 git 을 부르지 않고,
-#   git 밖으로 판정된 디렉토리는 _WT_NOGIT 에 기억한다.
-declare -A _WT_NOGIT=()
+# 조상에 .git 이 없으면 git 을 부르지 않는다 — 대상이 수십 개여도 훅 timeout(15초) 안에 끝나게.
 _wt_target_blocks() {
   local P="$1" d ig
   is_exempt_path "$P" && return 1
   if [ -d "$P" ]; then d="$P"; else _wt_nd "$P"; d="$_WT_ND"; fi
-  [ -n "${_WT_NOGIT[$d]:-}" ] && return 1
   if [ -d "$d" ]; then
-    if { [ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}" ] && ! _wt_git_anc "$d"; }        || ! git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      _WT_NOGIT[$d]=1
-      return 1
-    fi
+    { [ -z "${GIT_DIR:-}${GIT_WORK_TREE:-}" ] && ! _wt_git_anc "$d"; } && return 1
+    git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
   fi
   if [ -d "$P" ]; then _wt_nd "$P"; ig="$_WT_ND"; else ig="$d"; fi
-  [ -d "$ig" ] && git -C "$ig" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
-    && git -C "$ig" check-ignore -q -- "$P" 2>/dev/null && return 1
+  [ -d "$ig" ] && git -C "$ig" check-ignore -q -- "$P" 2>/dev/null && return 1
   return 0
 }
 # tool_name 추출 — python3→python fallback + grep 백스톱 (fail-open 차단).
