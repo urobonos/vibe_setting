@@ -384,25 +384,31 @@ def flatten(s, shell=False):
 
 RESERVED = {'if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select',
             'do', 'done', 'function', '{', '}', '!', '[[', ']]'}
-NAME_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)(?:\+?=|\[)')
+# 부모 셸 변수를 이름 토큰 없이도 바꿀 수 있는 builtin — 명령 어디에든 있으면 전부 불신(간접 이름 $x · nameref · 래퍼 뒤 포함)
+NAME_WRITERS = {'declare', 'typeset', 'local', 'export', 'readonly', 'printf', 'read', 'mapfile', 'readarray',
+                'getopts', 'let', 'unset', 'builtin', 'command', 'trap', 'enable', 'alias', 'shopt', 'hash'} | SHELL_CMDS
+# 셸이 스스로 다시 쓰는 변수 — 대입 이름으로 믿지 않는다($_ = 매 명령 마지막 인자 · PWD/OLDPWD = cd · REPLY 등 = 이름 없는 read 류)
+SPECIAL_VARS = {'_', 'IFS', 'PWD', 'OLDPWD', 'REPLY', 'MAPFILE', 'OPTARG', 'OPTIND', 'DIRSTACK', 'SECONDS', 'RANDOM',
+                'SRANDOM', 'LINENO', 'HISTCMD', 'COLUMNS', 'LINES', 'PIPESTATUS', 'EPOCHSECONDS', 'EPOCHREALTIME',
+                'PPID', 'UID', 'EUID', 'SHLVL', 'GROUPS', 'FUNCNAME', 'HOSTNAME', 'HOSTTYPE', 'OSTYPE', 'MACHTYPE'}
+ASSIGN_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', re.S)
 VARREF_RE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])')
+MASKED_RE = '[' + ''.join(MASK.values()) + ']'
+# 원문에 있으면 전부 불신: 작은따옴표 · \$(셸에선 리터럴 $N 인데 토큰은 같아진다) · 치환·heredoc·산술(안쪽 대입이 바깥처럼 보이거나
+# 산술이 이름을 바꾼다) · 단순 ${NAME} 이 아닌 전개(${!x} · ${N:=} · ${a:$x=1}) · 배열 첨자(a[N=5] 산술) · IFS(단어 분리)
+DISTRUST_RE = re.compile(r"'|\\\$|`|\$\(|\$\[|<\(|>\(|<<|\(\(|\$\{(?![A-Za-z_]\w*\})|\w\[|IFS")
 
 
 def literal_vars(cmd, toks):
-    """믿을 수 있는 변수만 고른다 — {이름: (값, 대입 토큰 위치)}. 하나라도 어긋나면 그 이름(또는 전부)을 믿지 않는다.
-    전부 불신: 원문에 작은따옴표 · `\\$`(셸에선 리터럴 `$N` 인데 토큰은 같아진다) · 치환류(` $( <( >( << (( —
-      안쪽 · 자식 셸 대입이 바깥 대입처럼 보인다) · 제어 예약어(if … then 안 대입이 단독 대입처럼 보인다) ·
-      명령 자리 셸 실행(bash · source · eval …).
+    """같은 명령 안에서 값이 하나로 확정되는 변수만 고른다 — {이름: (값, 대입 토큰 위치)}. 어긋나면 그 이름(또는 전부)을 믿지 않는다.
+    전부 불신: DISTRUST_RE · 제어 예약어(if … then 안 대입이 단독 대입처럼 보인다) · NAME_WRITERS 토큰.
     이름별: 줄 머리 또는 `;` 바로 뒤 · 괄호 밖 · 다음 토큰이 `;` `&&` 끝인 단독 대입이고(env-prefix 제외),
-      값이 절대경로(~ 제외)이며 $ ` .. 공백 · 가림 글자가 없고, 이름이 S(명령 치환 자리표)가 아니며,
-      그 이름이 대입 1회 말고는 어디에도 나오지 않는다(read N · export N=… · 재대입 · N+= 를 한 규칙으로 거른다)."""
+      값이 절대경로(~ 제외)이며 $ ` .. 공백 · glob · 가림 글자가 없고, SPECIAL_VARS 가 아니며,
+      원문에서 그 이름이 단어로 나오는 곳이 대입 1곳뿐이다(read N · x=N 간접 · R=N nameref · 재대입 · N+= 를 한 규칙으로 거른다)."""
     try:
-        if "'" in cmd or '\\$' in cmd or re.search(r'`|\$\(|<\(|>\(|<<|\(\(', cmd):
-            return {}
-        if any(t in RESERVED for t in toks):
+        if DISTRUST_RE.search(cmd) or any(t in RESERVED or t in NAME_WRITERS for t in toks):
             return {}
         cand = {}
-        count = {}
         depth = 0
         at_cmd = True
         for i, t in enumerate(toks):
@@ -410,22 +416,18 @@ def literal_vars(cmd, toks):
                 depth += (t == '(') - (t == ')')
                 at_cmd = True
                 continue
-            m = NAME_RE.match(t)
-            name = m.group(1) if m else (t if re.match(r'^[A-Za-z_][A-Za-z0-9_]*$', t) else None)
-            if name:
-                count[name] = count.get(name, 0) + 1
-            if at_cmd and (t in SHELLS or t in SHELL_CMDS):
-                return {}
+            m = ASSIGN_RE.match(t)
             if m and at_cmd:
-                val = t[len(name) + 1:]
+                name, val = m.group(1), m.group(2)
                 nxt = toks[i + 1] if i + 1 < len(toks) else ';'
-                if (t[len(name)] == '=' and (i == 0 or toks[i - 1] == ';') and depth == 0
-                        and nxt in (';', '&&') and is_abs(val) and not val.startswith('~')
-                        and not re.search(r'[$`\s-]|\.\.', val) and name != 'S'):
+                if ((i == 0 or toks[i - 1] == ';') and depth == 0 and nxt in (';', '&&')
+                        and is_abs(val) and not val.startswith('~') and name not in SPECIAL_VARS
+                        and not re.search(r'[$`\s*?\[]|\.\.|' + MASKED_RE, val)):
                     cand[name] = (val, i)
                 continue                 # 대입 뒤도 명령 자리(env-prefix)
             at_cmd = False
-        return {k: v for k, v in cand.items() if count.get(k) == 1}
+        return {k: v for k, v in cand.items()
+                if len(re.findall(r'(?<![\w$])(?<!\$\{)' + k + r'(?!\w)', cmd)) == 1}
     except Exception:
         return {}
 
