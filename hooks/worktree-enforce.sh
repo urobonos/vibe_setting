@@ -96,6 +96,7 @@ _wt_target_blocks() {
     git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
   fi
   if [ -d "$P" ]; then _wt_nd "$P"; ig="$_WT_ND"; else ig="$d"; fi
+  case "$P" in *..*) return 0 ;; esac   # `..` 는 #10 면제도 주지 않는다 (is_exempt_path 와 같은 규칙)
   [ -d "$ig" ] && git -C "$ig" check-ignore -q -- "$P" 2>/dev/null && return 1
   return 0
 }
