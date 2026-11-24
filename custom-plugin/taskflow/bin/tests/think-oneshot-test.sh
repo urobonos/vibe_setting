@@ -40,7 +40,9 @@ open(p, 'w', encoding='utf-8', newline=os.environ.get('FAKE_NL', '\n')).write(ou
 PY
 ( cd "$R" && python docs/wbs/tools/iss-list.py >/dev/null ) && git -C "$R" add -A && git -C "$R" commit -qm init
 # develop 밖 커밋(조상 아님) — SHA 인용 거부용
-git -C "$R" checkout -q -b side; printf 'y\n' >> "$R/app/x.php"; git -C "$R" commit -qam side; SIDE=$(git -C "$R" rev-parse --short=10 HEAD)
+i=0; until [[ "$(git -C "$R" rev-parse --short=10 HEAD)" =~ [a-f] ]]; do i=$((i+1)); git -C "$R" commit -q --amend -m "init $i"; done
+git -C "$R" checkout -q -b side; printf 'y\n' >> "$R/app/x.php"; git -C "$R" commit -qam side
+until [[ "$(git -C "$R" rev-parse --short=10 HEAD)" =~ [a-f] ]]; do printf 'y\n' >> "$R/app/x.php"; git -C "$R" commit -qam side; done; SIDE=$(git -C "$R" rev-parse --short=10 HEAD)
 git -C "$R" checkout -q develop; ANC=$(git -C "$R" rev-parse --short=10 HEAD)
 mkdir -p "$RQ/ref"; printf 'a\n' > "$RQ/ref/req1-a.txt"
 
@@ -318,6 +320,18 @@ check "요청서 먼저 격리 뒤 신호 — 비밀값 든 기존 사본 격리
 ( eval "$(sed -n '/^reject() {/,/^}/p' "$SUT")"; restore() { kill -TERM $BASHPID; echo restored; }; mark() { :; }; trap 'echo on_sig; exit 143' TERM
   reject r b 사유 ) > "$TMP/rj.txt" 2>&1; rjc=$?
 check "거부 도중 신호 무시 — 사유 출력 · 4" "4 1 0" "$rjc $(grep -c '게이트 거부' "$TMP/rj.txt") $(grep -c on_sig "$TMP/rj.txt")"
+( eval "$(sed -n '/^restore() {/,/^}/p' "$SUT")"; g() { [ "$1" = reset ] && kill -TERM $BASHPID; return 0; }; trap 'echo on_sig; exit 143' TERM; LST="$TMP"
+  restore "$TMP" b; echo done ) > "$TMP/rs.txt" 2>&1
+( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p' "$F")"
+  REQDIR="$TMP/sp ace/rq"; run="$TMP/sp ace/run"; mkdir -p "$REQDIR/ref" "$run/quarantine"
+  PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; printf 's\n' > "$REQDIR/ref/new.txt"; printf 'ref/new.txt md5 x\n' > "$REQDIR/claude_x.txt"
+  pub_own; echo "$OWN" ) > "$TMP/spc.txt" 2>&1
+check "공백 경로에서도 인용 사본을 OWN 에" "claude_x.txt ref/new.txt" "$(cat "$TMP/spc.txt")"
+check "복구 도중 신호 무시" "done" "$(cat "$TMP/rs.txt")"
+( F="$SUT"; eval "$(sed -n '/^pub_pull() {/,/^}/p' "$F")"; REQDIR="$TMP/pp/rq"; run="$TMP/pp/run"; mkdir -p "$REQDIR" "$run/pub-before"
+  printf 'old\n' > "$run/pub-before/a.txt"; printf 'new\n' > "$REQDIR/a.txt"; OWN="a.txt"
+  cp() { command cp "$@"; [ "$2" = "$run/quarantine/a.txt" ] && exit 143; }; pub_pull a.txt quarantine ) >/dev/null 2>&1
+check "격리 도중 끊겨도 원본 자리가 비지 않음" new "$(cat "$TMP/pp/rq/a.txt" 2>/dev/null)"
 check "EXIT 회수는 신호 무시" 1 "$(grep -c "^trap 'trap \"\" TERM INT HUP; pub_withdraw" "$SUT")"
 check "게이트 검사 도중 신호 — 비밀값 든 기존 사본 격리" yes "$([ -f "$TMP/gs/run/quarantine/ref/req1-a.txt" ] && [ ! -e "$TMP/gs/rq/ref/req1-a.txt" ] && echo yes)"
 mreset; req m_case "$MH"; check "대소문자 다른 인용(REF/) → 없는 사본 4" 4 "$(T m_case)"; check "m_case 사유" yes "$(has '근거 사본 없음: ref/req9-none.txt' "$TMP/out-m_case.txt")"

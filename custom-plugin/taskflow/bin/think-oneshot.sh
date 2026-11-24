@@ -222,8 +222,8 @@ snap_req() { ( cd "$REQDIR" 2>/dev/null || exit 0; shopt -s globstar nullglob; m
 # 발행분 하나를 REQDIR 밖 run 폴더로 옮기고, run 전에 있던 판이 있으면 되돌린다. OWN 에서 뺀다
 pub_pull() { # $1 = REQDIR 상대 경로 / $2 = 보관 폴더 이름(quarantine · withdrawn)
   local x o=""
-  mkdir -p "$run/$2/$(dirname "$1")"; mv "$REQDIR/$1" "$run/$2/$1"
-  [ -f "$run/pub-before/$1" ] && cp -p "$run/pub-before/$1" "$REQDIR/$1"
+  mkdir -p "$run/$2/$(dirname "$1")"; cp -p "$REQDIR/$1" "$run/$2/$1" || return 1
+  if [ -f "$run/pub-before/$1" ]; then cp -p "$run/pub-before/$1" "$REQDIR/$1"; else rm -f "$REQDIR/$1"; fi
   for x in $OWN; do [ "$x" = "$1" ] || o="$o $x"; done; OWN="${o# }"
 }
 
@@ -233,10 +233,10 @@ pub_own() {
   PUB_CHANGED=$(comm -13 <(printf '%s\n' "$PUB_BEFORE") <(snap_req) | cut -c35-)
   OWN=""
   for p in $PUBLISH; do printf '%s\n' "$PUB_CHANGED" | grep -qxF "$p" && OWN="$OWN $p"; done
-  local f src=""
-  for p in $OWN; do src="$src $REQDIR/$p"; done
-  for p in $PUBLISH; do for f in "$run/quarantine/$p" "$run/withdrawn/$p"; do [ -f "$f" ] && src="$src $f"; done; done
-  for f in $src; do
+  local f; local -a src=()
+  for p in $OWN; do src+=("$REQDIR/$p"); done
+  for p in $PUBLISH; do for f in "$run/quarantine/$p" "$run/withdrawn/$p"; do [ -f "$f" ] && src+=("$f"); done; done
+  for f in "${src[@]}"; do
     for q in $(cite_paths < "$f"); do
       # 대소문자 무시 비교는 awk — MSYS grep 은 -i -F -x 조합에서 abort(134)한다
       q=$(printf '%s\n' "$PUB_CHANGED" | awk -v q="$q" 'tolower($0) == tolower(q) { print; exit }'); [ -n "$q" ] || continue
@@ -489,7 +489,8 @@ EOF
 
 # 실패 공통 복구 — 패치를 먼저 남기고(새 파일까지 = 스테이징 뒤 diff), 모델이 브랜치를 떠났어도 $BR 로
 # 돌아와 $BR 자체를 기준으로 되돌린다. 분리 HEAD 만 되돌리면 $BR 에 모델 커밋이 남아 settle 로 샌다
-restore() { # $1 run / $2 기준
+restore() { # $1 run / $2 기준 — 신호 무시: 부르는 쪽은 모두 곧 끝난다. 끊기면 on_sig 가 다시 복구해 패치 · 사유를 잃는다
+  trap '' TERM INT HUP
   g add -A 2>/dev/null; g diff --cached "$2" > "$1/rejected.patch" 2>/dev/null
   g rebase --abort >/dev/null 2>&1; g merge --abort >/dev/null 2>&1
   g checkout -q -f "$BR" 2>/dev/null
