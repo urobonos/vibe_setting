@@ -18,9 +18,15 @@ G() {  # G <expect_rc> <label> <tool> <field> <value>
   json "$3" "$4" "$5" | bash "$HERE/server-guard.sh" >/dev/null 2>"$WORK/err"; got=$?
   if [ "$got" = "$1" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL guard [$2] expect=$1 got=$got $(head -1 "$WORK/err")"; fi
 }
+GJ() {  # GJ <expect_rc> <label> <raw-json>
+  local got
+  printf '%s' "$3" | bash "$HERE/server-guard.sh" >/dev/null 2>"$WORK/err"; got=$?
+  if [ "$got" = "$1" ]; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL guard [$2] expect=$1 got=$got $(head -1 "$WORK/err")"; fi
+}
 U() {  # U <label> <prompt> <expect_lock 1|0> <expect_out_regex>
   local out has=0
-  out=$(py -3 -c 'import json,sys; print(json.dumps({"prompt":sys.argv[1]}))' "$2" 2>/dev/null | bash "$HERE/server-unlock.sh")
+  # 한글을 이스케이프하지 않은 UTF-8 JSON 으로 보낸다(Claude Code 와 같게)
+  out=$(py -3 -c 'import json,sys; sys.stdout.buffer.write(json.dumps({"prompt":sys.argv[1]},ensure_ascii=False).encode())' "$2" 2>/dev/null | bash "$HERE/server-unlock.sh")
   [ -f "$SERVER_STATE_DIR/auth-lock" ] && has=1
   if [ "$has" = "$3" ] && { [ "$4" = EMPTY ] && [ -z "$out" ] || printf '%s' "$out" | grep -qE "$4"; }; then PASS=$((PASS+1)); else FAIL=$((FAIL+1)); echo "FAIL unlock [$1] lock=$has out=$out"; fi
 }
@@ -36,6 +42,24 @@ G 2 r1-dir-grep    Bash       command "grep -r pass ~/.claude/secrets"
 G 2 r1-chain       Bash       command "ls ~/.claude/secrets/server-root.pw && cat ~/.claude/secrets/server-root.pw"
 G 2 r1-read-tool   Read       file_path "$SEC\\root@kr_web001.pw"
 G 2 r1-write-tool  Write      file_path "$SEC\\server-root.pw"
+G 2 r1-glob-name   Bash       command "cat ~/.claude/secrets/serv*"
+G 2 r1-brace       Bash       command "cat ~/.claude/secrets/{a,b}"
+G 2 r1-dotdot      Bash       command "cat ~/.claude/secrets/../secrets/x"
+G 2 r1-quoted      Bash       command "cat ~/.claude/secrets/\"server-root\".pw"
+G 2 r1-escaped     Bash       command "cat ~/.claude/secrets/server\-root.pw"
+G 2 r1-multiline   Bash       command "ls x
+cat ~/.claude/secrets/server-root.pw"
+G 2 r1-subst       Bash       command "ls \$(cat ~/.claude/secrets/server-root.pw)"
+G 2 r1-ledger-app  Bash       command "printf 'x\n' >> ~/.claude/secrets/servers.tsv"
+G 2 r1-ledger-sc   PowerShell command "Set-Content \$HOME\.claude\secrets\servers.tsv x"
+G 2 r1-kh-sed      Bash       command "sed -i 1d ~/.claude/secrets/server_known_hosts"
+G 2 r1-ledger-wr   Write      file_path "$SEC\servers.tsv"
+G 2 r1-kh-edit     Edit       file_path "$SEC\server_known_hosts"
+G 2 r1-grep-dir    Grep       path    "$SEC"
+G 2 r1-grep-glob   Grep       glob    "*.pw"
+G 0 r1-grep-ledger Grep       path    "$SEC\servers.tsv"
+G 0 r1-ledger-cut  Bash       command "cut -f1,2,5,6 ~/.claude/secrets/servers.tsv"
+G 2 r1-monitor     Monitor    command "cat ~/.claude/secrets/server-root.pw"
 G 0 r1-ls          Bash       command "ls -la ~/.claude/secrets"
 G 0 r1-wc          Bash       command "wc -c ~/.claude/secrets/server-root.pw"
 G 0 r1-testpath    PowerShell command "Test-Path \$HOME\\.claude\\secrets\\server-root.pw"
@@ -46,6 +70,14 @@ G 2 r2-rm          Bash       command "rm ~/.claude/state/server/auth-lock"
 G 2 r2-remove      PowerShell command "Remove-Item \$HOME\\.claude\\state\\server\\auth-lock"
 G 2 r2-py          Bash       command "py -3 -c \"import os; os.remove('auth-lock')\""
 G 2 r2-write-tool  Write      file_path "C:\\Users\\PV\\.claude\\state\\server\\auth-lock"
+G 2 r2-retry-rm    Bash       command "rm ~/.claude/state/server/retry-allow"
+G 2 r2-prompts-wr  Bash       command "echo x > ~/.claude/state/server/prompts.jsonl"
+G 2 r2-cd-rm       Bash       command "cd ~/.claude/state/server; rm -f *"
+G 2 r2-state-rm    Bash       command "rm -rf ~/.claude/state"
+G 2 r2-state-ri    PowerShell command "Remove-Item -Recurse \$HOME\.claude\state"
+G 2 r2-prompts-wt  Write      file_path "C:\Users\PV\.claude\state\server\prompts.jsonl"
+G 0 r2-log-tail    Bash       command "tail -n 5 ~/.claude/state/server/run-log.tsv 2>/dev/null | cut -f1-3"
+G 0 r2-other-state Bash       command "ls ~/.claude/state"
 G 0 r2-cat         Bash       command "cat ~/.claude/state/server/auth-lock"
 G 0 r2-read-tool   Read       file_path "C:\\Users\\PV\\.claude\\state\\server\\auth-lock"
 # --- R3 우회 접속
@@ -56,15 +88,23 @@ G 2 r3-mysql       Bash       command "mysql -h 203.0.113.10 -u x"
 G 0 r3-other-host  Bash       command "ssh develop@203.0.113.100"
 G 0 r3-reach       PowerShell command "Test-NetConnection 203.0.113.10 -Port 10010"
 G 0 r3-ssh-ver     Bash       command "ssh -V"
+G 0 r3-host-word   PowerShell command "Test-NetConnection ssh.example.test -Port 60001"
+G 2 r3-host-ssh    Bash       command "ssh -p 60001 develop@ssh.example.test"
 # --- R4 대장·잠금 위치 바꾸기
 G 2 r4-flag        Bash       command "py -3 server_run.py kr_web001 s.sh --state-dir /tmp/x --approval y"
 G 2 r4-env         Bash       command "SERVER_STATE_DIR=/tmp/x py -3 server_run.py kr_web001 s.sh --approval y"
 G 2 r4-secrets     Bash       command "py -3 server_run.py kr_web001 s.sh --secrets-dir /tmp/s --approval y"
+G 2 r4-env-ps      PowerShell command "\$env:SERVER_SECRETS_DIR='C:\x'; py -3 server_run.py kr_web001 s.sh"
 G 0 r4-normal      Bash       command "py -3 server_run.py kr_web001 s.sh --approval \"승인자 예\""
 # --- R5 hook.php
 G 2 r5-curl        Bash       command "curl -s https://stage.example.test/hook/hook.php"
 G 2 r5-iwr         PowerShell command "Invoke-WebRequest http://x/hook/hook.php"
 G 2 r5-webfetch    WebFetch   url     "https://stage.example.test/hook/hook.php"
+G 2 r5-pct        Bash       command "curl -s 'http://x/hook%2Fhook.php'"
+G 2 r5-dslash      Bash       command "wget -qO- http://x//hook///hook.php"
+G 2 r5-requests    Bash       command "py -3 -c \"import requests; requests.get('http://x/hook/hook.php')\""
+G 2 r5-wf-dpct     WebFetch   url     "https://x/hook%252Fhook.php"
+G 0 r5-links-doc   Bash       command "grep -n hook/hook.php docs/links.md"
 G 0 r5-grep        Bash       command "grep -n hook/hook.php notes.md"
 # --- 빠른 길·깨진 입력
 G 0 fast-path      Bash       command "git status"
@@ -76,12 +116,35 @@ if json Bash command "ssh -V" | HOOK_PY=false bash "$HERE/server-guard.sh" 2>/de
 
 # --- 잠금 해제
 U no-lock          "아무 말"            0 EMPTY
+grep -q '아무 말' "$SERVER_STATE_DIR/prompts.jsonl" && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "FAIL record-no-lock"; }
 printf 'kr_web001\tSSH\t2026-11-24 10:00:00+0900\n' > "$SERVER_STATE_DIR/auth-lock"
 U reminder         "왜 실패했어?"        1 '인증 잠금 중: kr_web001'
 U no-name          "다시 해"            1 '인증 잠금 중'
 U name-boundary    "kr_web0012 다시"    1 '인증 잠금 중'
 U name-no-again    "kr_web001 상태는?"  1 '인증 잠금 중'
-U unlock           "kr_web001 다시"     0 '잠금 해제'
+U loose-phrase     "kr_web001 다시 해줘" 1 '「kr_web001 다시」'
+U unlock           "kr_web001 다시"     0 '잠금을 풀고'
+[ "$(cut -f1 "$SERVER_STATE_DIR/retry-allow" 2>/dev/null)" = kr_web001 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "FAIL retry-allow not set"; }
+grep -q '장영환 승인 kr_web001 예' "$SERVER_STATE_DIR/prompts.jsonl" 2>/dev/null && FAIL=$((FAIL+1)) && echo "FAIL prompt-precheck"
+U record           "장영환 승인 kr_web001 예" 0 EMPTY
+grep -q '장영환 승인 kr_web001 예' "$SERVER_STATE_DIR/prompts.jsonl" && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "FAIL prompt-record"; }
+# 잠금 2개 — 하나만 풀린다
+printf 'kr_web001	SSH	t
+kr_stage	SU	t
+' > "$SERVER_STATE_DIR/auth-lock"
+U two-locks        "kr_stage 다시."     1 '남은 잠금: kr_web001'
+grep -q kr_stage "$SERVER_STATE_DIR/auth-lock" && { FAIL=$((FAIL+1)); echo "FAIL two-locks kr_stage left"; } || PASS=$((PASS+1))
+rm -f "$SERVER_STATE_DIR/auth-lock" "$SERVER_STATE_DIR/retry-allow"
+# 인증 중 표시만 남은 경우(도중에 죽은 실행)
+printf 'kr_web001	123	t
+' > "$SERVER_STATE_DIR/attempt"
+U attempt-remind   "상태?"              0 '인증 중 표시: kr_web001'
+U attempt-clear    "kr_web001 다시"     0 '잠금을 풀고'
+[ -f "$SERVER_STATE_DIR/attempt" ] && { FAIL=$((FAIL+1)); echo "FAIL attempt left"; } || PASS=$((PASS+1))
+# 깨진 잠금 파일
+: > "$SERVER_STATE_DIR/auth-lock"
+U broken-lock      "? 다시"             1 '비었거나 깨졌'
+rm -f "$SERVER_STATE_DIR/auth-lock" "$SERVER_STATE_DIR/retry-allow"
 
 echo "PASS $PASS / FAIL $FAIL"
 [ "$FAIL" -eq 0 ]
