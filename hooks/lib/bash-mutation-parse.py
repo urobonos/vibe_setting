@@ -386,8 +386,8 @@ def flatten(s, shell=False):
 
 RESERVED = {'if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select',
             'do', 'done', 'function', '{', '}', '!', '[[', ']]'}
-# bash 5.2 builtin 전체(compgen -b). 부모 셸 변수를 바꿀 수 있는 것이 섞여 있어, 아래 SAFE 밖의 이름이 토큰에 하나라도 있으면
-# 변수를 믿지 않는다 — 막을 것을 열거하면 `wait -p` 처럼 빠진 하나로 샌다. 허용 쪽을 열거한다.
+# bash 5.2 builtin 전체(compgen -b). 부모 셸 변수를 바꿀 수 있는 것이 섞여 있어, 명령 이름 자리에 아래 SAFE 밖의 이름이
+# 오면 변수를 믿지 않는다(인자 자리 낱말은 보지 않는다) — 막을 것을 열거하면 `wait -p` 처럼 빠진 하나로 샌다. 허용 쪽을 열거한다.
 BUILTINS = {'.', ':', '[', 'alias', 'bg', 'bind', 'break', 'builtin', 'caller', 'cd', 'command', 'compgen', 'complete',
             'compopt', 'continue', 'declare', 'dirs', 'disown', 'echo', 'enable', 'eval', 'exec', 'exit', 'export',
             'false', 'fc', 'fg', 'getopts', 'hash', 'help', 'history', 'jobs', 'kill', 'let', 'local', 'logout',
@@ -401,6 +401,7 @@ SPECIAL_VARS = {'_', 'PWD', 'OLDPWD', 'DIRSTACK', 'SECONDS', 'RANDOM', 'SRANDOM'
                 'EPOCHSECONDS', 'EPOCHREALTIME', 'PPID', 'UID', 'EUID', 'GROUPS', 'FUNCNAME', 'SHELLOPTS',
                 'REPLY', 'MAPFILE', 'OPTARG', 'OPTIND'}   # 뒤 넷 = 이름 없는 read · mapfile · getopts 가 쓴다(builtin 판정과 이중 방어)
 ASSIGN_RE = re.compile(r'^([A-Za-z_][A-Za-z0-9_]*)=(.*)$', re.S)
+PREFIX_RE = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*\+=', re.S)
 VARREF_RE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])')
 MASKED_RE = '[' + ''.join(MASK.values()) + ']'
 # 원문에 있으면 전부 불신: 작은따옴표 · \$(셸에선 리터럴인데 토큰은 $N 과 같아진다) · 백틱 · 프로세스 치환 · heredoc ·
@@ -416,7 +417,8 @@ def literal_vars(cmd, toks):
       명령 이름은 DISTRUST_RE 가 전개 · glob 을 막아 토큰 그대로가 bash 가 실행할 이름이다. 인자 자리 낱말(npm test)은 보지 않는다.
     이름별: 줄 머리 또는 `;` 바로 뒤 · 괄호 밖 · 다음 토큰이 `;` `&&` 끝인 단독 대입이고(env-prefix 제외),
       값이 절대경로(~ 제외)이며 공백 · .. · 가림 글자가 없고, SPECIAL_VARS · BASH* 가 아니며,
-      원문에서 그 이름이 단어로 나오는 곳이 대입 1곳뿐이다(read N · x=N · R=N nameref · 재대입 · N+= 를 거른다)."""
+      원문과 역슬래시 · 큰따옴표를 지운 원문 양쪽에서 그 이름이 단어로 나오는 곳이 대입 1곳뿐이다
+      (read N · x=N · R=N nameref · 재대입 · N+= · 역슬래시 · 빈 따옴표 이어 붙이기를 거른다)."""
     try:
         if DISTRUST_RE.search(cmd):
             return {}
@@ -435,13 +437,16 @@ def literal_vars(cmd, toks):
             if t in REDIR or t in FDDUP or t in INREDIR:
                 skip = True              # 리다이렉트와 그 피연산자는 명령 자리를 바꾸지 않는다(>x read)
                 continue
-            if t.isdigit() and i + 1 < len(toks) and (toks[i + 1] in REDIR or toks[i + 1] in FDDUP):
-                continue                 # fd 지정자
+            if t.isdigit() and i + 1 < len(toks) and (toks[i + 1] in REDIR or toks[i + 1] in FDDUP
+                                                      or toks[i + 1] in INREDIR):
+                continue                 # fd 지정자(0< 3> 2>&1)
             if PUNCT_ONLY.match(t):
                 return {}                # 모르는 연산자(<> 등) — 명령 자리 추적을 믿을 수 없다
             if t.startswith('-v') and 'printf' in toks:
                 return {}
             m = ASSIGN_RE.match(t)
+            if at_cmd and not m and PREFIX_RE.match(t):
+                continue                 # X+=1 도 env-prefix — 다음 토큰이 명령 이름이다
             if at_cmd and m:
                 name, val = m.group(1), m.group(2)
                 nxt = toks[i + 1] if i + 1 < len(toks) else ';'
@@ -454,8 +459,9 @@ def literal_vars(cmd, toks):
             if at_cmd and (t in RESERVED or t in ('time', 'coproc') or (t in BUILTINS and t not in SAFE_BUILTINS)):
                 return {}
             at_cmd = False
+        bare = re.sub(r'[\\"]', '', cmd)     # N\1 · N""1 은 셸이 N1 로 읽는다(eval 재해석 · 이어 붙이기)
         lv = {k: v for k, v in cand.items()
-              if len(re.findall(r'(?<![\w$])(?<!\$\{)' + k + r'(?!\w)', cmd)) == 1}
+              if all(len(re.findall(r'(?<![\w$])(?<!\$\{)' + k + r'(?!\w)', s)) == 1 for s in (cmd, bare))}
         rest = VARREF_RE.sub(lambda m: '' if (m.group(1) or m.group(2)) in lv else m.group(0), cmd)
         return {} if '$' in rest else lv
     except Exception:

@@ -94,15 +94,20 @@ check "㊿ 경로 안 IFS 글자 NOTIFS.md"         0 "$(run_bash "N=$D; mkdir -
 check "51 cd 뒤 절대 대상"                    0 "$(run_bash "N=$D; cd $A && mkdir -p \$N/c")"
 
 echo "== 차단 — 전개 · glob 으로 만든 명령 이름 (3차 리뷰 재현분) =="
-check "52 중괄호 전개 {read,}"                2 "$(run_bash "REPLY=$D; {read,} < $A/src/f.txt; touch \$REPLY/br")"
+check "52 중괄호 전개 {export,}"              2 "$(run_bash "N=$D; {export,} Y=1; touch \$N/br")"
 check "53 {declare,} N{1,}="                 2 "$(run_bash "N1=$D; {declare,} N{1,}=$A/src; touch \$N1/dc")"
-check "54 glob 명령 이름 rea?"               2 "$(run_bash "REPLY=$D; rea? < $A/src/f.txt; touch \$REPLY/gl")"
+check "54 glob 명령 이름 expor?"             2 "$(run_bash "N=$D; expor? Y=1; touch \$N/gl")"
 check "55 N{1..1} 순차 전개 + test -v"       2 "$(run_bash "N1=$D; {test,} -v a\[N{1..1}=7\]; touch \$N1.t2")"
-check "56 리다이렉트 뒤 builtin >x read"     2 "$(run_bash "REPLY=$D; >x read; touch \$REPLY/rr")"
+check "56 리다이렉트 뒤 명령 자리 >x export" 2 "$(run_bash "N=$D; >x export Y=1; touch \$N/rr")"
 
 echo "== 통과 — 인자 자리 builtin 낱말 · fd 리다이렉트 =="
 check "57 npm test > \$N/log"                 0 "$(run_bash "N=$D; npm test > \$N/log")"
 check "58 make test 2>&1 | tee \$N/log"       0 "$(run_bash "N=$D; make test 2>&1 | tee \$N/log")"
+
+echo "== 차단 — 명령 자리 추적 어긋남 (4차 리뷰 재현분) =="
+check "59 입력 fd 지정자 0< 뒤 eval"          2 "$(run_bash "N=$D; 0</dev/null eval :; touch \$N/fd")"
+check "60 X+=1 env-prefix 뒤 eval"            2 "$(run_bash "N=$D; X+=1 eval :; touch \$N/pe")"
+check "61 역슬래시 이어 붙이기 N\1"           2 "$(run_bash "N1=$D; echo N\1=x; touch \$N1/bs")"
 
 echo
 echo "===== PASS $pass / FAIL $fail ====="
