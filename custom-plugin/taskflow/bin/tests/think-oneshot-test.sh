@@ -315,7 +315,7 @@ check "msys_tree 직계만(자식 2)" 2 "$(cut -d' ' -f1 "$TMP/tree.txt")"; chec
   printf 'secret = abcdefgh\n' > "$REQDIR/ref/new.txt"; printf 'password = hunter2secret\n' > "$REQDIR/ref/req1-a.txt"
   printf 'x@example.com ref/new.txt ref/req1-a.txt md5 x\n' > "$REQDIR/claude_x.txt"
   pub_own; PUB_GATED=1; pub_pull claude_x.txt quarantine; PUB_GATED=""; pub_withdraw ) > "$TMP/gq.txt" 2>&1
-check "요청서 먼저 격리 뒤 신호 — 인용한 새 사본 회수" yes "$([ -f "$TMP/gq/run/withdrawn/ref/new.txt" ] && [ ! -e "$TMP/gq/rq/ref/new.txt" ] && echo yes)"
+check "요청서 먼저 격리 뒤 신호 — 인용한 새 사본(비밀값) 격리" yes "$([ -f "$TMP/gq/run/quarantine/ref/new.txt" ] && [ ! -e "$TMP/gq/rq/ref/new.txt" ] && echo yes)"
 check "요청서 먼저 격리 뒤 신호 — 비밀값 든 기존 사본 격리" yes "$([ -f "$TMP/gq/run/quarantine/ref/req1-a.txt" ] && [ ! -e "$TMP/gq/rq/ref/req1-a.txt" ] && echo yes)"
 ( eval "$(sed -n '/^reject() {/,/^}/p' "$SUT")"; restore() { kill -TERM $BASHPID; echo restored; }; mark() { :; }; trap 'echo on_sig; exit 143' TERM
   reject r b 사유 ) > "$TMP/rj.txt" 2>&1; rjc=$?
@@ -330,8 +330,18 @@ check "공백 경로에서도 인용 사본을 OWN 에" "claude_x.txt ref/new.tx
 check "복구 도중 신호 무시" "done" "$(cat "$TMP/rs.txt")"
 ( F="$SUT"; eval "$(sed -n '/^pub_pull() {/,/^}/p' "$F")"; REQDIR="$TMP/pp/rq"; run="$TMP/pp/run"; mkdir -p "$REQDIR" "$run/pub-before"
   printf 'old\n' > "$run/pub-before/a.txt"; printf 'new\n' > "$REQDIR/a.txt"; OWN="a.txt"
-  cp() { command cp "$@"; [ "$2" = "$run/quarantine/a.txt" ] && exit 143; }; pub_pull a.txt quarantine ) >/dev/null 2>&1
+  cp() { command cp "$@"; [ "$3" = "$run/quarantine/a.txt" ] && exit 143; return 0; }; pub_pull a.txt quarantine ) >/dev/null 2>&1
 check "격리 도중 끊겨도 원본 자리가 비지 않음" new "$(cat "$TMP/pp/rq/a.txt" 2>/dev/null)"
+( F="$SUT"; eval "$(sed -n '/^pub_pull() {/,/^}/p' "$F")"; REQDIR="$TMP/pf/rq"; run="$TMP/pf/run"; mkdir -p "$REQDIR" "$run/pub-before"
+  printf 'old\n' > "$run/pub-before/a.txt"; printf 'pii\n' > "$REQDIR/a.txt"; printf 'pii\n' > "$REQDIR/b.txt"; OWN="a.txt b.txt"
+  cp() { [ "$2" = "$run/quarantine/a.txt" ] || [ "$2" = "$run/quarantine/b.txt" ] && return 1; command cp "$@"; }
+  pub_pull a.txt quarantine; echo "a=$?"; pub_pull b.txt quarantine; echo "b=$?" ) > "$TMP/pf.txt" 2>&1
+check "보관 실패 — 이전본 있으면 덮어씀 · 없으면 mv" "old gone pii" "$(cat "$TMP/pf/rq/a.txt") $([ -e "$TMP/pf/rq/b.txt" ] && echo left || echo gone) $(cat "$TMP/pf/run/quarantine/b.txt")"
+( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
+  REQDIR="$TMP/wq/rq"; run="$TMP/wq/run"; mkdir -p "$REQDIR/ref" "$run/pub-before" "$run/quarantine"
+  PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""; PUB_GATED=""
+  printf 'x@example.com\n' > "$REQDIR/claude_x.txt"; pub_withdraw ) > "$TMP/wq.txt" 2>&1
+check "회수에서도 비밀값 판은 격리 · 빈 폴더는 안 알림" "yes 0 1" "$([ -f "$TMP/wq/run/quarantine/claude_x.txt" ] && echo yes) $(grep -c '회수했다' "$TMP/wq.txt") $(grep -c '격리분' "$TMP/wq.txt")"
 check "EXIT 회수는 신호 무시" 1 "$(grep -c "^trap 'trap \"\" TERM INT HUP; pub_withdraw" "$SUT")"
 check "게이트 검사 도중 신호 — 비밀값 든 기존 사본 격리" yes "$([ -f "$TMP/gs/run/quarantine/ref/req1-a.txt" ] && [ ! -e "$TMP/gs/rq/ref/req1-a.txt" ] && echo yes)"
 mreset; req m_case "$MH"; check "대소문자 다른 인용(REF/) → 없는 사본 4" 4 "$(T m_case)"; check "m_case 사유" yes "$(has '근거 사본 없음: ref/req9-none.txt' "$TMP/out-m_case.txt")"
@@ -351,7 +361,7 @@ mreset; rm -f "$TMP/sleep.pid"; req m_sleep "$MH"
 FAKE_ACT=m_sleep FAKE_SLEEP_PID="$TMP/sleep.pid" bash "$SUT" run "$TMP/req-m_sleep.md" > "$TMP/out-m_sleep.txt" 2>&1 & sp=$!
 for i in $(seq 1 60); do [ -s "$TMP/sleep.pid" ] && break; sleep 0.5; done
 kill -TERM "$sp"; wait "$sp"; check "모델 실행 중 TERM → 143" 143 $?
-check "TERM 뒤 발행분 회수" yes "$(inw claude_iss1_nov24.txt)"
+check "TERM 뒤 발행분(PII 판) 격리" yes "$(inq claude_iss1_nov24.txt)"
 sleep 1; check "TERM 뒤 모델 자식 없음" no "$(kill -0 "$(cat "$TMP/sleep.pid" 2>/dev/null)" 2>/dev/null && echo yes || echo no)"
 check "TERM 뒤 STATE" "signal 143" "$(cat "$(lastrun)/STATE")"
 mreset; : > "$TMP/sleep.pid"; req m_sleepok "$MH"; check "시간 상한 → 5" 5 "$(THINK_ONESHOT_TIMEOUT_MIN=0.1 FAKE_SLEEP_PID="$TMP/sleep.pid" T m_sleepok)"

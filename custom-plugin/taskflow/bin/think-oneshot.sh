@@ -222,8 +222,14 @@ snap_req() { ( cd "$REQDIR" 2>/dev/null || exit 0; shopt -s globstar nullglob; m
 # 발행분 하나를 REQDIR 밖 run 폴더로 옮기고, run 전에 있던 판이 있으면 되돌린다. OWN 에서 뺀다
 pub_pull() { # $1 = REQDIR 상대 경로 / $2 = 보관 폴더 이름(quarantine · withdrawn)
   local x o=""
-  mkdir -p "$run/$2/$(dirname "$1")"; cp -p "$REQDIR/$1" "$run/$2/$1" || return 1
-  if [ -f "$run/pub-before/$1" ]; then cp -p "$run/pub-before/$1" "$REQDIR/$1"; else rm -f "$REQDIR/$1"; fi
+  mkdir -p "$run/$2/$(dirname "$1")"
+  if cp -p "$REQDIR/$1" "$run/$2/$1"; then
+    if [ -f "$run/pub-before/$1" ]; then cp -p "$run/pub-before/$1" "$REQDIR/$1"; else rm -f "$REQDIR/$1"; fi
+  elif [ -f "$run/pub-before/$1" ]; then
+    cp -p "$run/pub-before/$1" "$REQDIR/$1"; echo "!!! 보관 실패 — 이전본으로 덮어써 이 run 판은 버렸다: $REQDIR/$1" | tee -a "$run/WARN.md" >&2
+  elif mv "$REQDIR/$1" "$run/$2/$1"; then :
+  else echo "!!! 보관 실패 — $REQDIR/$1 이 그 자리에 남았다(직접 확인 필요)" | tee -a "$run/WARN.md" >&2; return 1
+  fi
   for x in $OWN; do [ "$x" = "$1" ] || o="$o $x"; done; OWN="${o# }"
 }
 
@@ -265,11 +271,11 @@ pub_gate() {
     case "$p" in ref/*) r=$(pub_content "$REQDIR/$p") ;; *) r=$(pub_problem "$REQDIR/$p" "$run/pub-before/$p") ;; esac
     if pub_fixed "$p"; then
       bad="$bad${bad:+ · }$p: 이미 있던 근거 사본을 고쳤다 — $REQDIR/$p 에 고친 판이 남아 있다(이전본 없음)${r:+ · $r}"
-      [ -z "$r" ] || { pub_pull "$p" quarantine; PUB_Q=1; }
+      [ -z "$r" ] || { pub_pull "$p" quarantine && PUB_Q=1; }
       continue
     fi
     [ -n "$r" ] || continue
-    bad="$bad${bad:+ · }$p: $r"; pub_pull "$p" quarantine; PUB_Q=1
+    bad="$bad${bad:+ · }$p: $r"; pub_pull "$p" quarantine && PUB_Q=1
   done
   PUB_TOLD=1   # 여기부터 기존 사본은 게이트가 격리했거나 거부 사유로 알린다
   [ -z "$bad" ] || { trap '' TERM INT HUP; info; reject "$run" "$base" "요청서 $bad${PUB_Q:+ (격리: $run/quarantine/)}"; }
@@ -289,10 +295,10 @@ pub_withdraw() {
       else echo "!!! 이미 있던 근거 사본을 고쳤다 — $REQDIR/$p 에 고친 판이 남아 있다(이전본 없음)"; fi
       continue
     fi
-    pub_pull "$p" withdrawn
+    if [ -n "$(pub_content "$REQDIR/$p")" ]; then pub_pull "$p" quarantine; else pub_pull "$p" withdrawn; fi
   done
-  [ -d "$run/withdrawn" ] && echo "--- 커밋하지 않아 이 run 의 발행분을 회수했다: $run/withdrawn/"
-  [ -d "$run/quarantine" ] && echo "--- 격리분: $run/quarantine/"
+  [ -n "$(ls -A "$run/withdrawn" 2>/dev/null)" ] && echo "--- 커밋하지 않아 이 run 의 발행분을 회수했다: $run/withdrawn/"
+  [ -n "$(ls -A "$run/quarantine" 2>/dev/null)" ] && echo "--- 격리분: $run/quarantine/"
   return 0
 }
 
