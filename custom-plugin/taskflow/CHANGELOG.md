@@ -65,7 +65,7 @@
   - 종료 코드 6(측정불일치) · 8(빈 레인 없음 — 미반영 커밋 레인뿐이면 바로 · 대상 겹침 대기 초과) · 129/130/143(신호)을 추가했다. 429 는 재시도 없이 5 다.
   - **비호환**: doc 모드도 `NEW_ISS` 머리 없이는 새 ISS 를 등재하지 않는다.
   - 동반: `bin/lib/claude-run.sh` 에 `msys_tree` · `kill_tree` 를 두고 시간 초과 트랩과 code-loop `regression_run` 이 함께 쓴다 — taskkill 트리에서 빠지는 MSYS 자손(백그라운드 sleep 실측)을 /proc ppid 표로 따라가 KILL 한다. `CLAUDE_RUN_CTL=<접두>` 를 주면 claude PID 를 `<접두>.pid` 에 쓰고 `<접두>.stop` 이 있으면 스스로 끝낸다 — 기동 직후 신호에서 모델이 고아로 남던 경합(0.1초 안 신호 12회 중 7회) 차단, 수정 후 34회 중 0회.
-  - 회귀 = `bin/tests/think-oneshot-test.sh` 250건(autocrlf + CRLF 재생성 settle 포함).
+  - 회귀 = `bin/tests/think-oneshot-test.sh` 252건(autocrlf + CRLF 재생성 settle 포함).
 
 - 2026-11-18: **신설 — THINK 헤드리스 1단계 시범** (사용자 결정, HUB 전달 「좁은 1단계만 지금 시범」). 결정·결과 기록과 ISS 등재 요청 1건을 `claude -p` 1회(opus·xhigh 고정)로 처리한다. 모델은 전용 worktree `wip/think-oneshot` 에서 문서만 고치고, 커밋 규칙(모델 커밋 금지·허용 경로·domain-map 행·ISS-LIST 재생성 `--check`·PII 가드·Docblock·develop 조상 SHA·`docs(wbs): ` 72자·run ID·서명 줄 금지)은 셸 게이트가 강제한다. develop 반영은 `settle` 로 분리했다 — 측정 창 상태는 메시지로만 오므로 HUB 가 부른다. 근거 실측: THINK 요청 201건 중 순수 판정 약 10%, 첫 회신 중앙값 8.7분. 동반: `claude_with_timeout` 을 `bin/lib/claude-run.sh` 로 옮겨 code-loop 와 공유. 회귀 = `bin/tests/think-oneshot-test.sh`
 

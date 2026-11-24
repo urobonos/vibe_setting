@@ -333,10 +333,13 @@ check "복구 도중 신호 무시" "done" "$(cat "$TMP/rs.txt")"
   cp() { command cp "$@"; [ "$3" = "$run/quarantine/a.txt" ] && exit 143; return 0; }; pub_pull a.txt quarantine ) >/dev/null 2>&1
 check "격리 도중 끊겨도 원본 자리가 비지 않음" new "$(cat "$TMP/pp/rq/a.txt" 2>/dev/null)"
 ( F="$SUT"; eval "$(sed -n '/^pub_pull() {/,/^}/p' "$F")"; REQDIR="$TMP/pf/rq"; run="$TMP/pf/run"; mkdir -p "$REQDIR" "$run/pub-before"
-  printf 'old\n' > "$run/pub-before/a.txt"; printf 'pii\n' > "$REQDIR/a.txt"; printf 'pii\n' > "$REQDIR/b.txt"; OWN="a.txt b.txt"
-  cp() { [ "$2" = "$run/quarantine/a.txt" ] || [ "$2" = "$run/quarantine/b.txt" ] && return 1; command cp "$@"; }
-  pub_pull a.txt quarantine; echo "a=$?"; pub_pull b.txt quarantine; echo "b=$?" ) > "$TMP/pf.txt" 2>&1
-check "보관 실패 — 이전본 있으면 덮어씀 · 없으면 mv" "old gone pii" "$(cat "$TMP/pf/rq/a.txt") $([ -e "$TMP/pf/rq/b.txt" ] && echo left || echo gone) $(cat "$TMP/pf/run/quarantine/b.txt")"
+  printf 'old\n' > "$run/pub-before/a.txt"; for f in a b c d; do printf 'pii\n' > "$REQDIR/$f.txt"; done; printf 'old\n' > "$run/pub-before/d.txt"; OWN="a.txt b.txt c.txt d.txt"
+  cp() { case "$3" in "$run"/quarantine/*) return 1 ;; "$REQDIR/d.txt") return 1 ;; esac; command cp "$@"; }
+  mv() { [ "$2" = "$run/quarantine/c.txt" ] && return 1; command mv "$@"; }
+  pub_pull a.txt quarantine; echo "a=$?"; pub_pull b.txt quarantine; echo "b=$?"; pub_pull c.txt quarantine; echo "c=$?"; pub_pull d.txt quarantine; echo "d=$?"; echo "OWN=$OWN" ) > "$TMP/pf.txt" 2>&1
+check "보관 실패 — 이전본 덮어씀 2 · mv 0 · 못 치움 1(둘)" "a=2 b=0 c=1 d=1 OWN=c.txt d.txt" "$(grep -E '^(a|b|c|d|OWN)=' "$TMP/pf.txt" | tr '\n' ' ' | sed 's/ $//')"
+check "보관 실패 — 자리 상태" "old gone pii pii pii" "$(cat "$TMP/pf/rq/a.txt") $([ -e "$TMP/pf/rq/b.txt" ] && echo left || echo gone) $(cat "$TMP/pf/run/quarantine/b.txt") $(cat "$TMP/pf/rq/c.txt") $(cat "$TMP/pf/rq/d.txt")"
+check "보관 실패 — WARN 버림 1 · 남음 2" "1 2" "$(grep -c '버렸다' "$TMP/pf/run/WARN.md") $(grep -c '그 자리에 남았다' "$TMP/pf/run/WARN.md")"
 ( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
   REQDIR="$TMP/wq/rq"; run="$TMP/wq/run"; mkdir -p "$REQDIR/ref" "$run/pub-before" "$run/quarantine"
   PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""; PUB_GATED=""
