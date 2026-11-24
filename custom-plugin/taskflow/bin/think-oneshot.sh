@@ -110,7 +110,7 @@ export -n REGRESSION_LOCK REGRESSION_LOCK_POLL_SEC
 . "$LOCKLIB" || { echo "!!! 잠금 lib 없음: $LOCKLIB" >&2; exit 1; }
 gm_lock() { regression_lock "think-oneshot 전역"; GM=1; }
 gm_unlock() { [ -n "$GM" ] || return 0; regression_unlock; GM=""; }
-trap 'pub_withdraw; unlock; gm_unlock' EXIT
+trap 'trap "" TERM INT HUP; pub_withdraw; unlock; gm_unlock' EXIT   # 회수 도중 신호로 회수 · 잠금 해제가 끊기지 않게
 # 바깥 신호(호출 쪽 시간 초과 · Ctrl-C)로 끝날 때 — 모델 트리를 먼저 끝내야 회수 뒤에 다시 쓰지 않는다.
 # CPID(서브셸)의 자식 = claude_with_timeout 의 timeout. 거기에 TERM 을 주면 lib 의 트리 회수를 그대로 탄다
 # timeout 을 띄우기 전이면 자식이 없다 — 그때는 서브셸 자체를 끝낸다(아직 모델이 없다).
@@ -233,8 +233,11 @@ pub_own() {
   PUB_CHANGED=$(comm -13 <(printf '%s\n' "$PUB_BEFORE") <(snap_req) | cut -c35-)
   OWN=""
   for p in $PUBLISH; do printf '%s\n' "$PUB_CHANGED" | grep -qxF "$p" && OWN="$OWN $p"; done
-  for p in $OWN; do
-    for q in $(cite_paths < "$REQDIR/$p"); do
+  local f src=""
+  for p in $OWN; do src="$src $REQDIR/$p"; done
+  for p in $PUBLISH; do for f in "$run/quarantine/$p" "$run/withdrawn/$p"; do [ -f "$f" ] && src="$src $f"; done; done
+  for f in $src; do
+    for q in $(cite_paths < "$f"); do
       # 대소문자 무시 비교는 awk — MSYS grep 은 -i -F -x 조합에서 abort(134)한다
       q=$(printf '%s\n' "$PUB_CHANGED" | awk -v q="$q" 'tolower($0) == tolower(q) { print; exit }'); [ -n "$q" ] || continue
       case " $OWN " in *" $q "*) ;; *) OWN="$OWN $q" ;; esac
@@ -269,7 +272,7 @@ pub_gate() {
     bad="$bad${bad:+ · }$p: $r"; pub_pull "$p" quarantine; PUB_Q=1
   done
   PUB_TOLD=1   # 여기부터 기존 사본은 게이트가 격리했거나 거부 사유로 알린다
-  [ -z "$bad" ] || { info; reject "$run" "$base" "요청서 $bad${PUB_Q:+ (격리: $run/quarantine/)}"; }
+  [ -z "$bad" ] || { trap '' TERM INT HUP; info; reject "$run" "$base" "요청서 $bad${PUB_Q:+ (격리: $run/quarantine/)}"; }
 }
 
 # 커밋하지 않고 끝나면(EXIT 트랩) 이 run 의 남은 발행분을 회수한다. 게이트 전(신호)이면 여기서 OWN 을 구한다.
@@ -494,7 +497,8 @@ restore() { # $1 run / $2 기준
   rm -f "$LST/gated.sha"
 }
 
-reject() { # $1 run / $2 기준 / $3 사유
+reject() { # $1 run / $2 기준 / $3 사유 — 신호 무시: 끊기면 on_sig 가 복구를 다시 해 패치 · 사유를 잃는다(종료 뒤 회수는 EXIT)
+  trap '' TERM INT HUP
   restore "$1" "$2"
   mark "$1" "rejected: $3"
   echo "!!! 게이트 거부 — 커밋하지 않았다: $3"

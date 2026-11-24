@@ -307,6 +307,18 @@ check "msys_tree 직계만(자식 2)" 2 "$(cut -d' ' -f1 "$TMP/tree.txt")"; chec
   PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""
   printf 'password = hunter2secret\n' > "$REQDIR/ref/req1-a.txt"; printf '근거 ref/req1-a.txt md5 x\n' > "$REQDIR/claude_x.txt"
   pub_own; PUB_GATED=1; pub_withdraw ) > "$TMP/gs.txt" 2>&1
+( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
+  REQDIR="$TMP/gq/rq"; run="$TMP/gq/run"; mkdir -p "$REQDIR/ref" "$run/pub-before"; printf 'a\n' > "$REQDIR/ref/req1-a.txt"
+  PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""
+  printf 'secret = abcdefgh\n' > "$REQDIR/ref/new.txt"; printf 'password = hunter2secret\n' > "$REQDIR/ref/req1-a.txt"
+  printf 'x@example.com ref/new.txt ref/req1-a.txt md5 x\n' > "$REQDIR/claude_x.txt"
+  pub_own; PUB_GATED=1; pub_pull claude_x.txt quarantine; PUB_GATED=""; pub_withdraw ) > "$TMP/gq.txt" 2>&1
+check "요청서 먼저 격리 뒤 신호 — 인용한 새 사본 회수" yes "$([ -f "$TMP/gq/run/withdrawn/ref/new.txt" ] && [ ! -e "$TMP/gq/rq/ref/new.txt" ] && echo yes)"
+check "요청서 먼저 격리 뒤 신호 — 비밀값 든 기존 사본 격리" yes "$([ -f "$TMP/gq/run/quarantine/ref/req1-a.txt" ] && [ ! -e "$TMP/gq/rq/ref/req1-a.txt" ] && echo yes)"
+( eval "$(sed -n '/^reject() {/,/^}/p' "$SUT")"; restore() { kill -TERM $BASHPID; echo restored; }; mark() { :; }; trap 'echo on_sig; exit 143' TERM
+  reject r b 사유 ) > "$TMP/rj.txt" 2>&1; rjc=$?
+check "거부 도중 신호 무시 — 사유 출력 · 4" "4 1 0" "$rjc $(grep -c '게이트 거부' "$TMP/rj.txt") $(grep -c on_sig "$TMP/rj.txt")"
+check "EXIT 회수는 신호 무시" 1 "$(grep -c "^trap 'trap \"\" TERM INT HUP; pub_withdraw" "$SUT")"
 check "게이트 검사 도중 신호 — 비밀값 든 기존 사본 격리" yes "$([ -f "$TMP/gs/run/quarantine/ref/req1-a.txt" ] && [ ! -e "$TMP/gs/rq/ref/req1-a.txt" ] && echo yes)"
 mreset; req m_case "$MH"; check "대소문자 다른 인용(REF/) → 없는 사본 4" 4 "$(T m_case)"; check "m_case 사유" yes "$(has '근거 사본 없음: ref/req9-none.txt' "$TMP/out-m_case.txt")"
 mreset; req m_noeol "$MH"; check "끝 개행 없는 md5 없는 인용 → 4" 4 "$(T m_noeol)"
