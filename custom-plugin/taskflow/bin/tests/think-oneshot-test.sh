@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# think-oneshot.sh 게이트·settle 단위 테스트 — 실 athena 레포·실 claude 없이 돈다.
+# think-oneshot.sh 게이트·레인·settle·measure 단위 테스트 — 실 athena 레포·실 claude 없이 돈다.
 # 가짜 claude(행동은 FAKE_ACT) · 가짜 php(PII·Docblock 결과는 FAKE_PII_RC·FAKE_DOC_RC) · 가짜 iss-list.py 를 쓴다.
+# develop ff 는 OPS 소관이라 시험이 ops() 로 흉내 낸다.
 # 실행: bash ~/.claude/custom-plugin/taskflow/bin/tests/think-oneshot-test.sh
 SUT="$(cd "$(dirname "$0")/.." && pwd)/think-oneshot.sh"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-export THINK_ONESHOT_REPO="$TMP/repo" THINK_ONESHOT_WT="$TMP/wt" THINK_ONESHOT_STATE="$TMP/state" THINK_ONESHOT_TIMEOUT_MIN=2
+export THINK_ONESHOT_REPO="$TMP/repo" THINK_ONESHOT_WT="$TMP/wt" THINK_ONESHOT_STATE="$TMP/state" THINK_ONESHOT_TIMEOUT_MIN=2 \
+  THINK_ONESHOT_VERIFY_ROOT="$TMP/verify" THINK_ONESHOT_MEASURE_ROOT="$TMP/mroot" THINK_ONESHOT_LANES=2 THINK_ONESHOT_WAIT_MIN=0
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 pass=0 fail=0
 check() { if [ "$2" = "$3" ]; then pass=$((pass + 1)); echo "   PASS $1"; else fail=$((fail + 1)); echo "   FAIL $1 — 기대 [$2] 실제 [$3]"; fi; }
-R="$THINK_ONESHOT_REPO"; W="$THINK_ONESHOT_WT"
+R="$THINK_ONESHOT_REPO"; W="$THINK_ONESHOT_WT"; RQ="$R/docs/wbs/issue/request"
 
 # ── 가짜 레포 ──
 mkdir -p "$R/docs/wbs/issue/pending" "$R/docs/wbs/issue/progress" "$R/docs/wbs/tools" "$R/vendor/bin" "$R/app"
 git -C "$R" init -q -b develop
+printf 'docs/wbs/issue/request/\n' >> "$R/.git/info/exclude"   # 실 레포와 같이 요청서 폴더는 로컬 제외
 printf 'vendor/\n' > "$R/.gitignore"
 : > "$R/vendor/bin/phpunit"
 printf 'x\n' > "$R/app/x.php"
@@ -39,19 +42,28 @@ PY
 # develop 밖 커밋(조상 아님) — SHA 인용 거부용
 git -C "$R" checkout -q -b side; printf 'y\n' >> "$R/app/x.php"; git -C "$R" commit -qam side; SIDE=$(git -C "$R" rev-parse --short=10 HEAD)
 git -C "$R" checkout -q develop; ANC=$(git -C "$R" rev-parse --short=10 HEAD)
+mkdir -p "$RQ/ref"; printf 'a\n' > "$RQ/ref/req1-a.txt"
 
 # ── 가짜 claude · php ──
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/claude" <<'SH'
 #!/usr/bin/env bash
-run=$(sed -nE 's/^## 끝나면 (.*)\/RESULT\.md.*/\1/p')
+P=$(cat); printf '%s\n' "$P" > "$FAKE_PROMPT_OUT"
+run=$(printf '%s\n' "$P" | sed -nE 's/^## 끝나면 (.*)\/RESULT\.md.*/\1/p')
+MD=$(printf '%s\n' "$P" | sed -nE 's/^- 측정 폴더: (.*) — .*/\1/p')
+RV=$(printf '%s\n' "$P" | grep -oE '예약된 ISS-[0-9]+' | head -1 | grep -oE '[0-9]+')
+RQ="$THINK_ONESHOT_REPO/docs/wbs/issue/request"
 echo "fake claude act=$FAKE_ACT cwd=$PWD"
-res() { printf '## 판정: %s\nCOMMIT: %s\n## 변경 파일\n- x\n## 결정 거리\n- 없음\n## HUB 회신\nok\n' "$1" "$2" > "$run/RESULT.md"; }
+echo '{"type":"result","total_cost_usd":0.125}'
+res() { printf '## 판정: %s\nCOMMIT: %s\n## 변경 파일\n- x\n%s## 결정 거리\n- 없음\n## HUB 회신\nok\n' "$1" "$2" "${3:-}" > "$run/RESULT.md"; }
 rec() { printf '상태: 진행 · %s\r\n' "$1" >> docs/wbs/issue/pending/2026-11-01-ISS-1-a.md; }
+pub() { printf '%s\n' "$1" > "$RQ/claude_iss1_nov24.txt"; }
+MV=$(printf '## 측정값\n- setup develop SHA: %s\n_' "$ANC_SHA"); MV="${MV%_}"
 case "$FAKE_ACT" in
-  record)   rec 기록; res 완료 "docs(wbs): ISS-1 결정 기록" ;;
-  register) printf '# ISS-2\r\n' > docs/wbs/issue/pending/2026-11-18-ISS-2-b.md; printf 'ISS-2\tMember\r\n' >> docs/wbs/tools/iss-domain-map.tsv; res 완료 "docs(wbs): ISS-2 등재" ;;
+  record|r_*) rec 기록; res 완료 "docs(wbs): ISS-1 결정 기록" ;;
+  register|noiss) printf '# ISS-2\r\n' > docs/wbs/issue/pending/2026-11-18-ISS-2-b.md; printf 'ISS-2\tMember\r\n' >> docs/wbs/tools/iss-domain-map.tsv; res 완료 "docs(wbs): ISS-2 등재" ;;
   register4) printf '# ISS-4\r\n' > docs/wbs/issue/pending/2026-11-18-ISS-4-d.md; printf 'ISS-4\tMember\r\n' >> docs/wbs/tools/iss-domain-map.tsv; res 완료 "docs(wbs): ISS-4 등재" ;;
+  regR)     printf '# ISS-%s\r\n' "$RV" > "docs/wbs/issue/pending/2026-11-18-ISS-$RV-r.md"; printf 'ISS-%s\tMember\r\n' "$RV" >> docs/wbs/tools/iss-domain-map.tsv; res 완료 "docs(wbs): ISS-$RV 등재" ;;
   nomap)    printf '# ISS-2\r\n' > docs/wbs/issue/pending/2026-11-18-ISS-2-b.md; res 완료 "docs(wbs): ISS-2 등재" ;;
   outside)  rec 기록; printf 'z\n' >> app/x.php; res 완료 "docs(wbs): ISS-1 기록" ;;
   commit)   rec 기록; git commit -qam self; res 완료 "docs(wbs): ISS-1 기록" ;;
@@ -67,6 +79,15 @@ case "$FAKE_ACT" in
   rename)   git mv app/x.php docs/wbs/issue/x.md; res 완료 "docs(wbs): 이동" ;;
   detach)   rec 기록; git commit -qam self; git checkout -q --detach HEAD~1 ;;
   hangulsha) rec "근거 ${SIDE_SHA}에서"; res 완료 "docs(wbs): ISS-1 기록" ;;
+  ratelimit) echo 'API Error: 429 {"type":"rate_limit_error"}' ;;
+  m_ok)     rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/req1-a.txt md5 $REF_MD5"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_nosha)  rec 측정; echo chain > "$MD/chain.log"; res 완료 "docs(wbs): ISS-1 측정 기록" "$(printf '## 측정값\n- setup develop SHA: 없음\n_')" ;;
+  m_nochain) rec 측정; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_mismatch) rec 측정; echo chain > "$MD/chain.log"; res 측정불일치 "" ;;
+  m_pii)    rec 측정; echo chain > "$MD/chain.log"; pub "담당 abc@example.com"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_noref)  rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/none.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_badmd5) rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_host)   rec 측정; echo chain > "$MD/chain.log"; pub "접속 10.1.2.3"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
 esac
 SH
 cat > "$TMP/bin/php" <<'SH'
@@ -75,12 +96,16 @@ case "$*" in *IssueDocsPiiGuardTest*) exit "${FAKE_PII_RC:-0}" ;; *DocblockCitat
 exit 0
 SH
 chmod +x "$TMP/bin/claude" "$TMP/bin/php"
-export PATH="$TMP/bin:$PATH" SIDE_SHA="$SIDE" ANC_SHA="$ANC"
+export PATH="$TMP/bin:$PATH" SIDE_SHA="$SIDE" ANC_SHA="$ANC" FAKE_PROMPT_OUT="$TMP/prompt.txt" \
+  REF_MD5=$(md5sum "$RQ/ref/req1-a.txt" | cut -c1-32)
 
-T() { FAKE_ACT="$1" bash "$SUT" run "$TMP/req-$1.md" > "$TMP/out-$1.txt" 2>&1; echo $?; }
-req() { printf '요청 %s\n' "$1" > "$TMP/req-$1.md"; }
-ahead() { git -C "$R" rev-list --count develop..wip/think-oneshot; }
+T() { local a="$1"; shift; FAKE_ACT="$a" bash "$SUT" run "$@" "$TMP/req-$a.md" > "$TMP/out-$a.txt" 2>&1; echo $?; }
+req() { { [ -n "${2:-}" ] && printf '%b\n\n' "$2"; printf '요청 %s\n' "$1"; } > "$TMP/req-$1.md"; }   # $2 = 요청 머리(선택)
+ahead() { git -C "$R" rev-list --count "develop..${1:-wip/think-oneshot}"; }
 dirty() { git -C "$W" status --porcelain --untracked-files=all | wc -l | tr -d ' '; }
+ops() { git -C "$R" merge -q --ff-only "${1:-wip/think-oneshot}"; }   # OPS 의 develop ff 흉내
+has() { grep -q "$1" "$2" && echo yes || echo no; }
+lastrun() { cat "$TMP/state/last-run"; }
 
 echo "== init =="
 bash "$SUT" init > "$TMP/init.txt" 2>&1; check "init exit" 0 $?
@@ -88,50 +113,58 @@ check "worktree 브랜치" "wip/think-oneshot" "$(git -C "$W" rev-parse --abbrev
 check "vendor 복사" yes "$([ -f "$W/vendor/bin/phpunit" ] && echo yes)"
 
 echo "== 게이트 거부 (커밋 0 · worktree 깨끗 · 사유가 맞는 게이트) =="
-declare -A why=([nomap]="domain-map 행 없음" [outside]="허용 밖 경로: app/x.php" [commit]="HEAD 를 옮겼다" [runid]="run ID" \
+declare -A why=([nomap]="domain-map 행 없음" [noiss]="예약 번호가 아니다" [outside]="허용 밖 경로: app/x.php" [commit]="HEAD 를 옮겼다" [runid]="run ID" \
   [prefix]="접두" [long]="72자 초과" [badsha]="develop 조상이 아닌 SHA" [return_dirty]="반환인데 파일을 고쳤다" \
   [rename]="허용 밖 경로: app/x.php" [hangulsha]="develop 조상이 아닌 SHA")
-for a in nomap outside commit runid prefix long badsha return_dirty rename hangulsha; do
-  req "$a"; check "$a → 4" 4 "$(T "$a")"; check "$a 커밋 없음" 0 "$(ahead)"; check "$a 깨끗" 0 "$(dirty)"
+for a in nomap noiss outside commit runid prefix long badsha return_dirty rename hangulsha; do
+  req "$a" "$([ "$a" = nomap ] && echo 'NEW_ISS: 1')"; check "$a → 4" 4 "$(T "$a")"; check "$a 커밋 없음" 0 "$(ahead)"; check "$a 깨끗" 0 "$(dirty)"
   check "$a 사유" yes "$(grep -q "${why[$a]}" "$TMP/out-$a.txt" && echo yes || { grep '게이트 거부' "$TMP/out-$a.txt"; })"
 done
-check "거부 패치 남김" yes "$([ -s "$(cat "$TMP/state/last-run")/rejected.patch" ] && echo yes)"
+check "거부 패치 남김" yes "$([ -s "$(lastrun)/rejected.patch" ] && echo yes)"
+check "미사용 예약 기록 (nomap 의 ISS-2 는 썼다)" no "$(grep -q 'ISS-2' "$TMP/state/iss-unused.log" 2>/dev/null && echo yes || echo no)"
+rm -f "$TMP/state/iss-next"   # 번호 예약 카운터 초기화 — 아래 등재 시험이 ISS-2 부터 쓰게
 req record; check "PII red → 4" 4 "$(FAKE_PII_RC=1 T record)"; check "PII red 커밋 없음" 0 "$(ahead)"
 check "Docblock red → 4" 4 "$(FAKE_DOC_RC=1 T record)"; check "Docblock red 커밋 없음" 0 "$(ahead)"
 req noresult; check "RESULT 없음 → 5" 5 "$(T noresult)"; check "noresult 깨끗" 0 "$(dirty)"
 req noresult_new; check "RESULT 없음(새 파일) → 5" 5 "$(T noresult_new)"
-check "새 파일도 패치에 남김" yes "$(grep -q '^+++ b/.*ISS-7-n.md' "$(cat "$TMP/state/last-run")/rejected.patch" && echo yes)"
+check "새 파일도 패치에 남김" yes "$(grep -q '^+++ b/.*ISS-7-n.md' "$(lastrun)/rejected.patch" && echo yes)"
 req detach; check "커밋 후 분리 HEAD·RESULT 없음 → 5" 5 "$(T detach)"
-check "detach 뒤 $BR 복귀" "wip/think-oneshot" "$(git -C "$W" rev-parse --abbrev-ref HEAD)"; check "detach 뒤 모델 커밋 0" 0 "$(ahead)"
-req return; check "반환 → 3" 3 "$(T return)"; check "반환 STATE" returned "$(cat "$(cat "$TMP/state/last-run")/STATE")"
+check "detach 뒤 브랜치 복귀" "wip/think-oneshot" "$(git -C "$W" rev-parse --abbrev-ref HEAD)"; check "detach 뒤 모델 커밋 0" 0 "$(ahead)"
+req return; check "반환 → 3" 3 "$(T return)"; check "반환 STATE" returned "$(cat "$(lastrun)/STATE")"
+req ratelimit; check "429 → 5 (재시도 없음)" 5 "$(T ratelimit)"; check "429 사유" yes "$(has '레이트 리밋' "$TMP/out-ratelimit.txt")"
 
-echo "== 통과 → 커밋 → settle ff =="
+echo "== 통과 → 커밋 → settle(ff 대상 출력만) → OPS ff =="
 req goodsha; check "조상 SHA·타 레포 SHA → 0" 0 "$(T goodsha)"; check "커밋 1개" 1 "$(ahead)"
 check "커밋 메시지 그대로" "docs(wbs): ISS-1 기록" "$(git -C "$W" log -1 --format=%s)"
 check "trailer 없음" "" "$(git -C "$W" log -1 --format=%b)"
+check "실행 정보 — 레인" yes "$(has '^- 레인: 1' "$(lastrun)/RESULT.md")"
+check "실행 정보 — 비용" yes "$(has '비용(USD): 0.1250' "$(lastrun)/RESULT.md")"
 req record; check "미반영 커밋 있으면 run 거부 → 1" 1 "$(T record)"
-bash "$SUT" settle > "$TMP/settle1.txt" 2>&1; check "settle ff exit" 0 $?
-check "develop = wip" "$(git -C "$R" rev-parse wip/think-oneshot)" "$(git -C "$R" rev-parse develop)"
+bash "$SUT" settle > "$TMP/settle1.txt" 2>&1; check "settle exit" 0 $?
+check "settle 은 develop 을 옮기지 않는다" 1 "$(ahead)"
+check "ff 대상 · 부모 출력" yes "$(has "ff 대상: $(git -C "$R" rev-parse wip/think-oneshot) · 부모 = 현재 develop $(git -C "$R" rev-parse develop)" "$TMP/settle1.txt")"
+ops; check "OPS ff 뒤 미반영 0" 0 "$(ahead)"
 
-echo "== 등재 → develop 이 앞서 ISS-LIST 충돌 → 재생성 rebase → ff =="
-req register; check "등재 → 0" 0 "$(T register)"
+echo "== 등재(예약 번호) → develop 이 앞서 ISS-LIST 충돌 → 재생성 rebase =="
+req register "NEW_ISS: 1"; check "등재 → 0" 0 "$(T register)"
+check "프롬프트에 예약 번호" yes "$(has '예약된 ISS-2' "$TMP/prompt.txt")"
 check "ISS-LIST 에 ISS-2" 1 "$(git -C "$W" show HEAD:docs/wbs/issue/ISS-LIST.md | grep -c ISS-2)"
 printf '# ISS-3\r\n' > "$R/docs/wbs/issue/pending/2026-11-18-ISS-3-c.md"
 { printf 'ISS-3\tMember\r\n'; cat "$R/docs/wbs/tools/iss-domain-map.tsv"; } > "$TMP/map" && cp "$TMP/map" "$R/docs/wbs/tools/iss-domain-map.tsv"   # 맨 앞 — wip 의 끝 줄 추가와 겹치지 않게
 ( cd "$R" && python docs/wbs/tools/iss-list.py >/dev/null ); git -C "$R" add -A; git -C "$R" commit -qm "다른 THINK 커밋"
 bash "$SUT" settle > "$TMP/settle2.txt" 2>&1; rc=$?
-check "충돌 settle exit" 0 "$rc"
-[ "$rc" = 0 ] || sed 's/^/      /' "$TMP/settle2.txt"
-check "ISS-LIST 에 2·3 모두" 2 "$(git -C "$R" show develop:docs/wbs/issue/ISS-LIST.md | grep -cE 'ISS-(2|3)-')"
+check "충돌 settle exit" 0 "$rc"; [ "$rc" = 0 ] || sed 's/^/      /' "$TMP/settle2.txt"
+check "rebase 뒤 부모 = develop" "$(git -C "$R" rev-parse develop)" "$(git -C "$R" rev-parse wip/think-oneshot~1)"
+ops; check "ISS-LIST 에 2·3 모두" 2 "$(git -C "$R" show develop:docs/wbs/issue/ISS-LIST.md | grep -cE 'ISS-(2|3)-')"
 check "반영 뒤 미반영 0" 0 "$(ahead)"
 
-echo "== ISS-LIST 밖 충돌(domain-map 끝 줄 동시 추가) → 보류 7 =="
-req register4; check "등재(ISS-4) → 0" 0 "$(T register4)"
+echo "== domain-map 끝 줄 동시 추가 → union 병합 =="
+req register4 "NEW_ISS: 1"; check "등재(ISS-4) → 0" 0 "$(T register4)"
 printf 'ISS-5\tCall\r\n' >> "$R/docs/wbs/tools/iss-domain-map.tsv"; git -C "$R" commit -qam "다른 등재 map"
-bash "$SUT" settle > "$TMP/settle3.txt" 2>&1; check "map 충돌 settle → 7" 7 $?
-check "보류 뒤 wip 1 앞섬 유지" 1 "$(ahead)"
+bash "$SUT" settle > "$TMP/settle3.txt" 2>&1; rc=$?
+check "map 충돌 settle → 0" 0 "$rc"; [ "$rc" = 0 ] || sed 's/^/      /' "$TMP/settle3.txt"
 check "rebase 중단 상태 아님" no "$([ -d "$(git -C "$W" rev-parse --git-path rebase-merge)" ] && echo yes || echo no)"
-bash "$SUT" discard --yes > /dev/null 2>&1
+ops; check "map 에 4·5 모두" 2 "$(git -C "$R" show develop:docs/wbs/tools/iss-domain-map.tsv | grep -cE '^ISS-(4|5)	')"
 
 echo "== 게이트 밖 커밋은 settle 거부 =="
 req record; check "기록 → 0" 0 "$(T record)"
@@ -145,17 +178,62 @@ printf '# ISS-8\r\n' > "$R/docs/wbs/issue/pending/2026-11-18-ISS-8-m.md"   # dom
 ( cd "$R" && python docs/wbs/tools/iss-list.py >/dev/null 2>&1 ); git -C "$R" add -A; git -C "$R" commit -qm "map 누락 등재"
 bash "$SUT" settle > "$TMP/settle4.txt" 2>&1; check "사후 검사 실패 → 7" 7 $?
 check "wip 를 rebase 전으로" "$before" "$(git -C "$R" rev-parse wip/think-oneshot)"; check "worktree 깨끗" 0 "$(dirty)"
-bash "$SUT" settle > /dev/null 2>&1; check "재 settle 도 7 (검사 없는 ff 없음)" 7 $?
-check "develop 에 미반영" 1 "$(ahead)"
+bash "$SUT" settle > /dev/null 2>&1; check "재 settle 도 7 (검사 없는 ff 대상 없음)" 7 $?
 bash "$SUT" discard --yes > /dev/null 2>&1
 printf 'ISS-8\tCall\r\n' >> "$R/docs/wbs/tools/iss-domain-map.tsv"; git -C "$R" commit -qam "map 보정"
+
+echo "== 레인 2 · settle 은 한 레인씩 (앞 레인이 develop 에 들어가야 다음) =="
+bash "$SUT" init --lane 2 > /dev/null 2>&1; check "init --lane 2" 0 $?
+check "레인 2 브랜치" "wip/think-oneshot-2" "$(git -C "$W-2" rev-parse --abbrev-ref HEAD)"
+req r_l1 "TARGETS: ISS-1"; check "레인 1 run → 0" 0 "$(T r_l1)"
+req regR "TARGETS: ISS-50\nNEW_ISS: 1"; check "레인 1 미정착 → 레인 2 로 → 0" 0 "$(T regR)"
+check "레인 2 에서 실행" yes "$(has '레인 2' "$TMP/out-regR.txt")"; check "레인 2 커밋 1" 1 "$(ahead wip/think-oneshot-2)"
+bash "$SUT" settle > "$TMP/s5.txt" 2>&1; check "settle → 레인 1 먼저" 0 $?; check "레인 1 출력" yes "$(has '레인 1 ff 대상' "$TMP/s5.txt")"
+bash "$SUT" settle --lane 2 > "$TMP/s6.txt" 2>&1; check "레인 1 ff 전 레인 2 → 7" 7 $?
+bash "$SUT" settle > "$TMP/s7.txt" 2>&1; check "OPS 전 재 settle 은 다시 레인 1" yes "$(has '레인 1 ff 대상' "$TMP/s7.txt")"
+ops; bash "$SUT" settle > "$TMP/s8.txt" 2>&1; check "레인 1 ff 뒤 settle → 레인 2" 0 $?
+check "레인 2 출력" yes "$(has '레인 2 ff 대상' "$TMP/s8.txt")"
+check "레인 2 부모 = 레인 1 이 들어간 develop" "$(git -C "$R" rev-parse develop)" "$(git -C "$R" rev-parse wip/think-oneshot-2~1)"
+ops wip/think-oneshot-2; check "레인 2 정착" 0 "$(ahead wip/think-oneshot-2)"
+bash "$SUT" status > "$TMP/status.txt" 2>&1; check "status 레인 2개" 2 "$(grep -c '^레인 [12]:' "$TMP/status.txt")"
+
+echo "== 대상 겹침 · 직렬 · --lane =="
+mkdir -p "$TMP/state/.lock"; echo $$ > "$TMP/state/.lock/pid"; echo ISS-1 > "$TMP/state/.lock/targets"   # 레인 1 이 ISS-1 을 돌리는 중
+req r_same "TARGETS: ISS-1"; check "겹침 → 대기 초과 8" 8 "$(T r_same)"
+req r_serial; check "TARGETS 없음 = 직렬 → 8" 8 "$(T r_serial)"
+req r_other "TARGETS: ISS-77"; check "안 겹침 → 레인 2 로 0" 0 "$(T r_other)"; check "레인 2 커밋" 1 "$(ahead wip/think-oneshot-2)"
+rm -rf "$TMP/state/.lock"
+bash "$SUT" discard --yes --lane 2 > /dev/null 2>&1; check "discard --lane 2" 0 "$(ahead wip/think-oneshot-2)"
+req r_lane; check "--lane 2 지정 → 0" 0 "$(T r_lane --lane 2)"; check "레인 1 은 그대로" 0 "$(ahead)"
+check "--lane 3 (레인 수 밖) → 1" 1 "$(T r_lane --lane 3)"
+bash "$SUT" discard --yes --lane 2 > /dev/null 2>&1
+
+echo "== measure 모드 =="
+MD="$TMP/verify/m1"; mkdir -p "$MD"; echo 'echo setup' > "$MD/setup.sh"
+MH="MODE: measure\nMEASURE_DIR: $MD\nPUBLISH: claude_iss1_nov24.txt"
+mreset() { rm -f "$RQ/claude_iss1_nov24.txt" "$MD/chain.log"; }
+mreset; req m_ok "$MH"; check "측정 완료 → 0" 0 "$(T m_ok)"; check "측정 커밋" 1 "$(ahead)"
+check "요청서 발행" yes "$([ -f "$RQ/claude_iss1_nov24.txt" ] && echo yes)"
+check "프롬프트 — 백슬래시·@·탭 금지" yes "$(has '백슬래시 · @ · 탭' "$TMP/prompt.txt")"
+check "프롬프트 — DBGroup · 회귀 잠금" yes "$(has 'DBGroup.*regression_lock' "$TMP/prompt.txt")"
+bash "$SUT" discard --yes > /dev/null 2>&1
+declare -A mwhy=([m_nosha]="setup SHA 없음" [m_nochain]="chain.log 없음" [m_pii]="이메일" [m_noref]="근거 사본 없음" \
+  [m_badmd5]="md5 불일치" [m_host]="호스트 10.1.2.3")
+for a in m_nosha m_nochain m_pii m_noref m_badmd5 m_host; do
+  mreset; req "$a" "$MH"; check "$a → 4" 4 "$(T "$a")"; check "$a 커밋 없음" 0 "$(ahead)"; check "$a 깨끗" 0 "$(dirty)"
+  check "$a 사유" yes "$(has "${mwhy[$a]}" "$TMP/out-$a.txt")"
+done
+check "PII 요청서는 격리" yes "$([ -f "$(lastrun)/quarantine/claude_iss1_nov24.txt" ] && [ ! -f "$RQ/claude_iss1_nov24.txt" ] && echo yes)"
+mreset; req m_mismatch "$MH"; check "측정불일치 → 6" 6 "$(T m_mismatch)"; check "측정불일치 커밋 없음" 0 "$(ahead)"; check "측정불일치 깨끗" 0 "$(dirty)"
+req m_bad "MODE: measure\nMEASURE_DIR: $TMP/elsewhere"; check "MEASURE_DIR 범위 밖 → 1" 1 "$(T m_bad)"
+req p_doc "PUBLISH: claude_iss1_nov24.txt"; check "doc 모드 PUBLISH → 1" 1 "$(T p_doc)"
 
 echo "== discard =="
 req record; T record >/dev/null; check "discard 전 1" 1 "$(ahead)"
 bash "$SUT" discard > /dev/null 2>&1; check "--yes 없으면 거부" 1 $?
 bash "$SUT" discard --yes > /dev/null 2>&1; check "discard exit" 0 $?
-check "discard 뒤 0" 0 "$(ahead)"; check "패치 보존" yes "$(ls "$(cat "$TMP/state/last-run")/discarded/"*.patch >/dev/null 2>&1 && echo yes)"
+check "discard 뒤 0" 0 "$(ahead)"; check "패치 보존" yes "$(ls "$(lastrun)/discarded/"*.patch >/dev/null 2>&1 && echo yes)"
 
-git -C "$R" worktree remove --force "$W" 2>/dev/null
+git -C "$R" worktree remove --force "$W" 2>/dev/null; git -C "$R" worktree remove --force "$W-2" 2>/dev/null
 echo "== 결과: PASS $pass / FAIL $fail"
 [ "$fail" = 0 ]
