@@ -109,11 +109,96 @@ check "주인이 죽은 표지는 무시·정리" GOT "$( . "$LIB"; regression_l
 check "죽은 표지 삭제" 0 "$([ -e "$REGRESSION_LOCK.wait-$live" ] && echo 1 || echo 0)"
 rm -rf "$REGRESSION_LOCK" 2>/dev/null
 
+echo "== L. 단위 전용 판정 — 증명될 때만 0, 애매하면 DB 잠금(fail-closed) =="
+uo() { ( . "$LIB"; regression_unit_only "$1" "${2:-}" ) && echo Y || echo N; }
+while IFS='|' read -r exp c; do check "판정 $exp — $c" "$exp" "$(uo "$c")"; done <<'EOF'
+Y|php vendor/bin/phpunit --no-coverage --testsuite unit --filter '(?<![A-Za-z0-9_])(A|B)::'
+Y|php vendor/bin/phpunit --testsuite=unit
+Y|vendor/bin/phpunit tests/unit/Foo/BarTest.php
+Y|php vendor/bin/phpunit --no-coverage tests/unit/A.php tests/unit/B.php --filter X
+Y|php vendor/bin/phpunit --testsuite unit --log-junit C:/Users/x/run/junit.xml
+Y|php vendor/bin/phpunit --testsuite unit --filter "A|B"
+N|php vendor/bin/phpunit --filter '(A|B)::'
+N|php vendor/bin/phpunit --testsuite database --filter X
+N|php vendor/bin/phpunit --testsuite unit --testsuite feature
+N|php vendor/bin/phpunit --testsuite unit,database
+N|php vendor/bin/phpunit tests/unit/A.php tests/database/B.php
+N|php vendor/bin/phpunit tests/unit/../database/B.php
+N|php vendor/bin/phpunit -c phpunit.server.xml --testsuite unit
+N|php vendor/bin/phpunit --configuration x.xml --testsuite unit
+N|php vendor/bin/phpunit --bootstrap x.php --testsuite unit
+N|php -d memory_limit=1G vendor/bin/phpunit --testsuite unit
+N|FOO=1 php vendor/bin/phpunit --testsuite unit
+N|php vendor/bin/phpunit --testsuite unit; php vendor/bin/phpunit --testsuite database
+N|php vendor/bin/phpunit --testsuite unit && echo x
+N|php vendor/bin/phpunit --testsuite unit | tail
+N|php vendor/bin/phpunit --testsuite unit --filter "$(x)"
+N|php vendor/bin/phpunit --testsuite unit --filter 'unclosed
+N|php vendor/bin/phpunit --testsuite
+N|php vendor/bin/phpunit tests/unit/*.php
+Y|vendor/bin/phpunit tests/unit
+Y|vendor/bin/phpunit --filter "FooTest|BarTest" tests/unit/
+Y|php vendor/bin/phpunit --log-junit C:/x/regression.xml ./tests/unit
+N|vendor/bin/phpunit tests/unitx
+N|vendor/bin/phpunit tests/unit/..
+N|python -m pytest tests/unit
+N|php vendor/bin/phpunit --testsuite unit --whatever
+N|php vendor/bin/phpunit --testsuite unit 2>&1
+N|php vendor/bin/phpunit
+EOF
+check "판정 N — 개행 든 명령" N "$(uo $'php vendor/bin/phpunit --testsuite unit\nphp vendor/bin/phpunit --testsuite database')"
+mkdir -p "$TMP/rootx"; : > "$TMP/rootx/phpunit.xml"
+check "판정 N — 실행 루트에 phpunit.xml(스위트 재정의 가능)" N "$(uo 'php vendor/bin/phpunit --testsuite unit' "$TMP/rootx")"
+mkdir -p "$TMP/rooty"; : > "$TMP/rooty/phpunit.dist.xml"
+check "판정 N — 실행 루트에 phpunit.dist.xml" N "$(uo 'php vendor/bin/phpunit --testsuite unit' "$TMP/rooty")"
+check "슬롯 수 0 · 숫자 아님 → 2" "2 2" "$(REGRESSION_UNIT_SLOTS=0 bash -c '. "$1"; echo $REGRESSION_UNIT_SLOTS' _ "$LIB") $(REGRESSION_UNIT_SLOTS=x bash -c '. "$1"; echo $REGRESSION_UNIT_SLOTS' _ "$LIB")"
+check "판정 Y — 실행 루트에 phpunit.xml 없음(대조)" Y "$(uo 'php vendor/bin/phpunit --testsuite unit' "$TMP")"
+
+echo "== M. 단위 슬롯 — 동시 2 상한 · DB 잠금과 독립 · 죽은 소유자 회수 =="
+: > "$TMP/trace4"
+# 시간이 아니라 신호로 맞춘다(부하 걸린 Windows 에서 sleep 겹침은 흔들린다) — 둘이 동시에 쥐고 있는 동안 셋째는 못 잡는다
+w4() { ( . "$LIB"; regression_unit_slot_acquire "u$1"; echo "+ $1" >> "$TMP/trace4"; touch "$TMP/m4.$1"
+         for i in $(seq 300); do [ -e "$TMP/m4.go" ] && break; sleep 0.1; done; echo "- $1" >> "$TMP/trace4"; regression_unit_slot_release ); }
+w4 1 & w4 2 &
+for i in $(seq 300); do [ -e "$TMP/m4.1" ] && [ -e "$TMP/m4.2" ] && break; sleep 0.1; done
+check "둘이 동시에 쥔다" yes "$([ -e "$TMP/m4.1" ] && [ -e "$TMP/m4.2" ] && echo yes)"
+check "다 차면 셋째는 기다린다(상한 2)" TIMEOUT "$(timeout 2 bash -c '. "$1"; regression_unit_slot_acquire x; echo GOT' _ "$LIB" || echo TIMEOUT)"
+touch "$TMP/m4.go"; wait
+check "2회 진입 · 이탈" "2 2" "$(grep -c '^+' "$TMP/trace4") $(grep -c '^-' "$TMP/trace4")"
+check "슬롯 해제 — 남은 슬롯 없음" 0 "$(compgen -G "$REGRESSION_LOCK.unit-*" | grep -c .)"
+( . "$LIB"; regression_lock_high holder; touch "$TMP/m.held"; for i in $(seq 100); do [ -e "$TMP/m.go" ] && break; sleep 0.1; done; regression_unlock ) &
+for i in $(seq 50); do [ -e "$TMP/m.held" ] && break; sleep 0.1; done
+check "DB 잠금이 잡혀 있어도 단위 슬롯은 바로 잡는다" GOT "$(timeout 30 bash -c '. "$1"; regression_unit_slot_acquire x; echo GOT; regression_unit_slot_release' _ "$LIB" || echo TIMEOUT)"
+touch "$TMP/m.go"; wait
+mkdir -p "$REGRESSION_LOCK.unit-1" "$REGRESSION_LOCK.unit-2"; echo 999999 > "$REGRESSION_LOCK.unit-1/pid"; echo 999998 > "$REGRESSION_LOCK.unit-2/pid"
+check "죽은 소유자의 슬롯 회수 후 획득" GOT "$(timeout 60 bash -c '. "$1"; regression_unit_slot_acquire x; echo GOT; regression_unit_slot_release' _ "$LIB" || echo TIMEOUT)"
+check "회수 표식 남지 않음" 0 "$(compgen -G "$REGRESSION_LOCK.unit-*.reclaim" | grep -c .)"
+rm -f "$REGRESSION_LOCK.unit-"*/pid; rmdir "$REGRESSION_LOCK.unit-"* 2>/dev/null
+( . "$LIB"; regression_unit_slot_acquire holder; touch "$TMP/m2.held"; for i in $(seq 100); do [ -e "$TMP/m2.go" ] && break; sleep 0.1; done; regression_unit_slot_release ) &
+for i in $(seq 50); do [ -e "$TMP/m2.held" ] && break; sleep 0.1; done
+( . "$LIB"; REGRESSION_UNIT_SLOT="$REGRESSION_LOCK.unit-1"; regression_unit_slot_release )
+check "남의 슬롯은 해제하지 않는다" 1 "$([ -d "$REGRESSION_LOCK.unit-1" ] && echo 1 || echo 0)"
+touch "$TMP/m2.go"; wait
+
+echo "== N. regression_exec — 단위면 슬롯 · 아니면 DB 잠금 · exit 그대로 =="
+mkdir -p "$TMP/ex/vendor/bin"; printf '#!/usr/bin/env bash\nls -d "$REGRESSION_LOCK"* 2>/dev/null | sed "s|.*/||" > "$X_OUT"; exit "${X_RC:-0}"\n' > "$TMP/ex/vendor/bin/phpunit"
+chmod +x "$TMP/ex/vendor/bin/phpunit"
+export X_OUT="$TMP/ex/out"
+( cd "$TMP/ex" && . "$LIB" && regression_exec t 'vendor/bin/phpunit --testsuite unit' 2>/dev/null )
+check "단위 — 슬롯만 잡혀 있었다" ".regression.lock.unit-1" "$(tr '\n' ' ' < "$X_OUT" | sed 's/ $//')"
+( cd "$TMP/ex" && . "$LIB" && regression_exec t 'vendor/bin/phpunit --testsuite database' 2>/dev/null )
+check "DB — 공용 잠금만 잡혀 있었다" ".regression.lock" "$(tr '\n' ' ' < "$X_OUT" | sed 's/ $//')"
+check "exit 그대로" 3 "$( cd "$TMP/ex" && . "$LIB" && X_RC=3 regression_exec t 'vendor/bin/phpunit --testsuite unit' 2>/dev/null; echo $?)"
+check "끝나면 잠금 · 슬롯 없음" 0 "$(compgen -G "$REGRESSION_LOCK*" | grep -c .)"
+check "인자 1개면 사용법 2" 2 "$( . "$LIB"; regression_exec 'vendor/bin/phpunit --testsuite unit' 2>/dev/null; echo $?)"
+
 echo "== E. 기본 자리 · code-loop 배선 =="
 check "기본 자리 = code-loop 잠금" "$HOME/.claude/state/code-loop/.regression.lock" "$( unset REGRESSION_LOCK; . "$LIB"; echo "$REGRESSION_LOCK" )"
 check "code-loop 가 lib 를 source" 1 "$(grep -c '^\. .*lib/regression-lock\.sh" \\$' "$SUT")"
 check "source 실패면 멈춘다(fail-closed)" 1 "$(grep -A1 '^\. .*lib/regression-lock\.sh" \\$' "$SUT" | grep -c 'exit 1')"
-check "code-loop 게이트 2곳은 우선 잠금" 2 "$(grep -c '^  regression_lock_high$' "$SUT")"
+check "code-loop 게이트 2곳은 우선 잠금" 2 "$(grep -cE '^ +regression_lock_high$' "$SUT")"
+check "회귀 게이트는 단위 판정 후 슬롯" "1 1 1" "$(grep -c 'regression_unit_only "$cmd" "$root"' "$SUT") $(grep -c '^      regression_unit_slot_acquire ' "$SUT") $(grep -c 'regression_unit_slot_release; else regression_unlock' "$SUT")"
+check "reg-NN.md 에 잠금 종류 · 대기 · 실행 초" 1 "$(grep -c '잠금: $held · 대기' "$SUT")"
 check "code-loop 에 자체 정의 없음" 0 "$(grep -c '^regression_lock()\|^regression_unlock()' "$SUT")"
 
 echo "===== PASS $pass / FAIL $fail ====="

@@ -786,6 +786,18 @@ check "GREEN — 1회 실행" 1 "$(regc)"
 check "GREEN — reg-01.md 판정" 1 "$(grep -c '^REGRESSION_RESULT: GREEN' "$(d)/reg-01.md" 2>/dev/null)"
 check "GREEN — 회귀가 adv 보다 먼저" 1 "$(awk '/\[reg-01\] 셸 회귀 GREEN/{r=NR} /\[adv-01\] model=/{if(!a)a=NR} END{print (r&&a&&r<a)?1:0}' "$TMP/out.txt")"
 check "GREEN — 잠금 해제" 0 "$([ -d "$ST/.regression.lock" ] && echo 1 || echo 0)"
+check "GREEN — tests/unit 은 단위 슬롯 · 대기 · 실행 초 기록" 1 "$(grep -cE '^- 잠금: 단위 슬롯 · 대기 [0-9]+s · 실행 [0-9]+s$' "$(d)/reg-01.md")"
+check "GREEN — 단위 슬롯 해제" 0 "$(compgen -G "$ST/.regression.lock.unit-*" | grep -c .)"
+rm -f "$WT_REG/reg.calls"; reset; rc=$(runit T_WT="$WT_REG" T_SPECNOTE='REGRESSION: vendor/bin/phpunit tests/database' REG_SEQ=green T_REV=CLEAN T_ADV=UPHELD)
+check "DB 계열 — 완주 · DB 잠금 기록 · 해제" "0 1 0" "$rc $(grep -cE '^- 잠금: DB 잠금 · 대기 [0-9]+s · 실행 [0-9]+s$' "$(d)/reg-01.md") $([ -d "$ST/.regression.lock" ] && echo 1 || echo 0)"
+# 단위 줄 · DB 줄이 섞인 spec — 줄마다 잠금을 고르되 실행 순서 · rc 집계(한 줄 red 면 게이트 red)는 그대로
+rm -f "$WT_REG/reg.calls"; reset
+rc=$(runit T_WT="$WT_REG" T_SPECNOTE='REGRESSION: vendor/bin/phpunit tests/unit\nREGRESSION: vendor/bin/phpunit tests/database' REG_SEQ=green,red,red,green,green T_REV=CLEAN T_ADV=UPHELD)
+check "혼합 — 완주" 0 "$rc"
+check "혼합 — 줄 순서 그대로(단위 → DB → DB 재실행 → 다음 라운드 단위 → DB)" "tests/unit tests/database tests/database tests/unit tests/database" "$(tr '\n' ' ' < "$WT_REG/reg.calls" | sed 's/ $//')"
+check "혼합 — 단위 green 이어도 DB 줄 red 면 게이트 RED" 1 "$(grep -c '^REGRESSION_RESULT: RED' "$(d)/reg-01.md")"
+check "혼합 — 줄마다 잠금 종류(단위 슬롯 → DB 잠금)" "단위 슬롯,DB 잠금" "$(sed -nE 's/^- 잠금: (단위 슬롯|DB 잠금) · .*/\1/p' "$(d)/reg-01.md" | paste -sd,)"
+check "혼합 — 2라운드 GREEN · 잠금 · 슬롯 해제" "1 0 0" "$(grep -c '^REGRESSION_RESULT: GREEN' "$(d)/reg-02.md") $([ -d "$ST/.regression.lock" ] && echo 1 || echo 0) $(compgen -G "$ST/.regression.lock.unit-*" | grep -c .)"
 rm -f "$WT_REG/reg.calls"; reset; export T_PROMPTDIR="$TMP/prompts"; rm -rf "$T_PROMPTDIR"; mkdir -p "$T_PROMPTDIR"
 rc=$(runit T_WT="$WT_REG" T_SPECNOTE="$REG_NOTE" REG_SEQ=red,red,green T_REV=CLEAN T_ADV=UPHELD)
 check "RED — 완주" 0 "$rc"

@@ -1302,6 +1302,7 @@ regression_run() {
 # 0 = 통과(줄 없음·GREEN·판정 무효) / 1 = red / BLOCKED_EXIT = BROKEN(해석 불가·실행 0 — BLOCKED.md 남기고 멈춤)
 regression_gate() {
   local dir="$1" nn="$2" report="$dir/reg-$2.md" cmds root cmd kind log rc verdict red=0 i=0 runnable=0 problems=""
+  local held t0 t1
   cmds=$(regression_lines "$dir/00-spec.md")
   [ -n "$cmds" ] || return 0
   case "$(sed -nE 's/^REGRESSION_RESULT: ([A-Z]+).*/\1/p' "$report" 2>/dev/null | tail -1)" in
@@ -1335,8 +1336,6 @@ regression_gate() {
     echo "!!! [reg-$nn] 회귀 검증 불가 — WORKTREE 없음 (막지 않고 넘긴다)"
     return 0
   fi
-  echo "=== [reg-$nn] 셸 회귀 게이트 — 전 run 공통 잠금 대기"
-  regression_lock_high
   { echo "# 셸 회귀 게이트 (라운드 $nn)"; echo; } > "$report"
   while IFS= read -r cmd; do
     [ -n "$cmd" ] || continue
@@ -1346,6 +1345,19 @@ regression_gate() {
       echo "--- [reg-$nn] REGRESSION 설명문 줄(phpunit·pytest 접두 없음) — 건너뜀: $cmd" | tee -a "$report"
       continue
     fi
+    # 명령마다 잠금을 고른다 — 단위 전용이 증명되면 단위 슬롯, 아니면 전 run 공통 DB 잠금(lib/regression-lock.sh, fail-closed).
+    # 단위 줄과 DB 줄이 섞인 spec 에서 단위 줄까지 DB 잠금에 묶이지 않게 한다. 재실행(flaky)도 같은 잠금 안에서 돈다
+    t0=$(date +%s)
+    if regression_unit_only "$cmd" "$root"; then
+      held="단위 슬롯"
+      echo "=== [reg-$nn] $i: 단위 전용 — 단위 슬롯 대기(동시 $REGRESSION_UNIT_SLOTS)"
+      regression_unit_slot_acquire "code-loop $(basename "$dir") reg-$nn-$i"
+    else
+      held="DB 잠금"
+      echo "=== [reg-$nn] $i: 전 run 공통 잠금 대기"
+      regression_lock_high
+    fi
+    t1=$(date +%s)
     echo "=== [reg-$nn] $i: $cmd"
     regression_run "$root" "$cmd" "$log"; rc=$?
     verdict=$(mutation_control_verdict "$kind" "$rc" "$(cat "$log")")
@@ -1356,6 +1368,9 @@ regression_gate() {
       if [ "$verdict" = red ]; then rm -f "$log.first"
       else echo "--- [reg-$nn] flaky — 첫 실행 red, 재실행 $verdict (첫 출력 $log.first)" | tee -a "$report"; fi
     fi
+    if [ "$held" = "단위 슬롯" ]; then regression_unit_slot_release; else regression_unlock; fi
+    # 잠금 전후 비교용 — 명령마다 잠금 종류 · 대기 · 실행 초
+    echo "- 잠금: $held · 대기 $((t1 - t0))s · 실행 $(( $(date +%s) - t1 ))s" >> "$report"
     case "$verdict" in
       ok)      echo "- \`$cmd\` → GREEN" >> "$report" ;;
       vacuous) echo "--- [reg-$nn] 판정 무효(assertion 0·테스트 없음 — 실행 환경 확인): $cmd" | tee -a "$report" ;;
@@ -1367,7 +1382,6 @@ regression_gate() {
           echo '...'; tail -n 15 "$log"; echo '```'; } >> "$report" ;;
     esac
   done <<< "$cmds"
-  regression_unlock
   if [ "$red" -eq 1 ]; then
     echo "REGRESSION_RESULT: RED" >> "$report"
     echo "!!! [reg-$nn] 셸 회귀 red — $report"

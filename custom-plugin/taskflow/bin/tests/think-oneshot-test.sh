@@ -293,6 +293,7 @@ check "요청서 발행" yes "$([ -f "$RQ/claude_iss1_nov24.txt" ] && echo yes)"
 check "프롬프트 — 백슬래시·탭 금지 · @ 는 가림 꼴만" yes "$(has '백슬래시 · 탭을 넣지 않고, @ 는' "$TMP/prompt.txt")"
 check "프롬프트 — 부하 게이트는 CPU 증가분" yes "$(has '20초 사이 CPU 시간이 늘어난 php 가 2개 이상' "$TMP/prompt.txt")"
 check "프롬프트 — DBGroup · 회귀 잠금" yes "$(has 'DBGroup.*regression_lock' "$TMP/prompt.txt")"
+check "프롬프트 — 잠금 래퍼 regression_exec · 단위 슬롯" yes "$(has 'regression_exec "think-oneshot 레인 .*단위 슬롯(동시 2)' "$TMP/prompt.txt")"
 bash "$SUT" discard --yes > /dev/null 2>&1
 FP=claude_feat00305_nov25.txt; mreset; rm -f "$RQ/$FP"; req m_ok "KIND: FEAT\nMODE: measure\nMEASURE_DIR: $MD\nPUBLISH: $FP"
 check "FEAT measure · feat 이름 발행 → 0" 0 "$(FAKE_PUB=$FP T m_ok)"; check "feat 요청서 발행 · 커밋" "yes 1" "$([ -f "$RQ/$FP" ] && echo yes) $(ahead)"
