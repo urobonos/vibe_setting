@@ -43,7 +43,7 @@ function Failed { return (docker logs srvrun-sshd 2>&1 | Select-String "Failed p
 function Say($text) {
   # non-ASCII -> JSON unicode escape (backslash + u + 4 hex), so the pipe stays ASCII
   $esc = -join ($text.ToCharArray() | ForEach-Object { if ([int]$_ -gt 127) { '{0}u{1:x4}' -f [char]92, [int]$_ } else { $_ } })
-  $env:SERVER_STATE_DIR = $state
+  $env:SERVER_STATE_DIR = $state; $env:CLAUDE_CODE_SESSION_ATTENDED = "1"; $env:CLAUDE_CODE_ENTRYPOINT = "cli"
   $o = ('{"prompt":"' + $esc + '"}') | & py -3 $hook unlock 2>&1 | Out-String
   Remove-Item env:SERVER_STATE_DIR
   return $o
@@ -95,6 +95,13 @@ Say $APPROVAL | Out-Null
 T "23 approval-short"    12 @("t", "$work\s_ok.sh", "--secrets-dir", $sec, "--approval", "yes") "APPROVAL NOT FOUND" | Out-Null
 Say "t nginx check please" | Out-Null
 T "23b approval-no-yes"  12 @("t", "$work\s_ok.sh", "--secrets-dir", $sec, "--approval", "t nginx check") "APPROVAL NOT A YES" | Out-Null
+# approval said before the script was (re)written = request or old approval -> 12
+Say "late check ok go yes" | Out-Null
+Start-Sleep -Milliseconds 300
+Set-Content "$work\s_late.sh" "echo LATE" -Encoding ascii
+T "23c approval-before-script" 12 @("t", "$work\s_late.sh", "--secrets-dir", $sec, "--approval", "late check ok go yes") "APPROVAL BEFORE SCRIPT" | Out-Null
+Say "ok but stop t" | Out-Null
+T "23d approval-negation" 12 @("t", "$work\s_ok.sh", "--secrets-dir", $sec, "--approval", "ok but stop t") "APPROVAL NOT A YES" | Out-Null
 # a dead "attempt" marker (owner gone) blocks everything until "<name> again"; the again-run clears retry even if it stops early
 New-Item -ItemType Directory $state -Force | Out-Null
 Set-Content (Join-Path $state "attempt") "t`t99999`tx" -Encoding ascii

@@ -5,6 +5,7 @@ HERE="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 export SERVER_SECRETS_DIR="$WORK/secrets" SERVER_STATE_DIR="$WORK/state"
+export CLAUDE_CODE_SESSION_ATTENDED=1 CLAUDE_CODE_ENTRYPOINT=cli  # 대화형 세션으로 고정(비대화 판정은 아래에서 따로)
 mkdir -p "$SERVER_SECRETS_DIR" "$SERVER_STATE_DIR"
 printf '# name\tgroup\thost\tport\tmode\tenv\nkr_web001\thc3\t203.0.113.10\t10010\tsu\tprod\nkr_stage\thc3\tssh.example.test\t60001\tsu\tdev\n' \
   > "$SERVER_SECRETS_DIR/servers.tsv"
@@ -77,6 +78,10 @@ G 2 r1-head-glob   Bash       command "head -c 99 ~/x/*.pw"
 G 2 r1-grep-incl   Bash       command "grep -r pass --include=*.pw ~"
 G 2 r1-cnf-glob    PowerShell command "Get-ChildItem -Recurse -Filter *.cnf | Get-Content"
 G 2 r1-qmark       Bash       command "cat ~/x/server-?oot.pw"
+G 2 r1-brace-incl  Bash       command "grep -r password --include=*.{pw,cnf} ~"
+G 2 r1-brace-cat   Bash       command "cat ~/x/*.{cnf,pw}"
+G 2 r1-grep-brace  Grep       glob    "*.{pw,cnf}"
+G 0 r1-brace-other Bash       command "ls ~/x/*.{txt,md}"
 # 상대 경로 — 작업 폴더·cd 기준
 CL='C:\Users\PV\.claude'
 GC 2 r1-rel-cwd    "$CL"            "cat secrets/*"
@@ -112,6 +117,11 @@ G 2 r2-forge-sh    Bash       command "echo '{}' | bash ~/p/hooks/server-unlock.
 G 2 r2-forge-exec  Bash       command "echo '{}' | ~/p/hooks/server-unlock.sh"
 G 2 r2-forge-pyexe PowerShell command "'{}' | C:\\Python\\python.exe C:\\p\\hooks\\server_hooks.py unlock"
 G 2 r2-forge-imp   Bash       command "py -3 -c \"import sys; sys.path.insert(0,'bin'); import server_common as sc; sc.set_retry('s','x')\""
+G 2 r2-forge-mod   Bash       command "py -3 -c \"import sys; sys.path.insert(0,'hooks'); import server_hooks as h; h.unlock({})\""
+G 2 r2-forge-m     Bash       command "echo '{}' | py -3 -m server_hooks unlock"
+G 2 r2-forge-run   Bash       command "py -3 -c \"import sys; sys.path.insert(0,'bin'); import server_run as r; r.sc.record_prompt('x', 'y')\""
+G 0 r2-self-rg     Bash       command "rg -n 'import server_common' custom-plugin"
+G 0 r2-run-normal  Bash       command "py -3 ~/p/bin/server_run.py kr_web001 s.sh --approval \"예\""
 G 0 r2-self-read   Bash       command "cat ~/p/hooks/server_hooks.py"
 G 0 r2-self-grep   Bash       command "grep -n unlock ~/p/hooks/server_hooks.py"
 G 0 r2-self-test   Bash       command "bash ~/p/hooks/tests/test_server_hooks.sh"
@@ -165,6 +175,12 @@ U no-name          "다시 해"            1 '인증 잠금 중'
 U name-boundary    "kr_web0012 다시"    1 '인증 잠금 중'
 U name-no-again    "kr_web001 상태는?"  1 '인증 잠금 중'
 U loose-phrase     "kr_web001 다시 해줘" 1 '「kr_web001 다시」'
+# 비대화 세션(claude -p·SDK)의 프롬프트 — 기록도 해제도 하지 않는다
+CLAUDE_CODE_SESSION_ATTENDED=0 U headless-p   "kr_web001 다시"   1 '비대화 세션'
+CLAUDE_CODE_ENTRYPOINT=sdk-cli U headless-sdk "kr_web001 다시"   1 '비대화 세션'
+CLAUDE_CODE_SESSION_ATTENDED=0 U headless-rec "헤드리스 승인 예" 1 '비대화 세션'
+grep -q '헤드리스' "$SERVER_STATE_DIR/prompts.jsonl" && { FAIL=$((FAIL+1)); echo "FAIL headless recorded"; } || PASS=$((PASS+1))
+[ -f "$SERVER_STATE_DIR/retry-allow" ] && { FAIL=$((FAIL+1)); echo "FAIL headless retry set"; } || PASS=$((PASS+1))
 U unlock           "kr_web001 다시"     0 '잠금을 풀고'
 [ "$(cut -f1 "$SERVER_STATE_DIR/retry-allow" 2>/dev/null)" = kr_web001 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "FAIL retry-allow not set"; }
 grep -q '장영환 승인 kr_web001 예' "$SERVER_STATE_DIR/prompts.jsonl" 2>/dev/null && FAIL=$((FAIL+1)) && echo "FAIL prompt-precheck"

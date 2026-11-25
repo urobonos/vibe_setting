@@ -31,7 +31,8 @@ SECRETS = os.environ.get("SERVER_SECRETS_DIR") or sc.SECRETS_DEFAULT
 STATE = os.environ.get("SERVER_STATE_DIR") or sc.STATE_DEFAULT
 
 SECRET_RE = re.compile(r"(?:server-[\w.-]*|(?:root|develop)@[\w.-]+)\.pw\b|\bdb-[\w.-]+\.cnf\b", re.I)
-SECRET_GLOB_RE = re.compile(r"[*?\[{][^\s;|&<>()]*\.(?:pw|cnf)\b", re.I)  # *.pw · s?.pw · {a,b}.pw · --include=*.pw
+SECRET_EXT_RE = re.compile(r"\.(?:\{[^}\s]*)?\b(?:pw|cnf)\b", re.I)  # .pw · .cnf · .{pw,cnf} · .{x,cnf}
+SECRET_GLOB_RE = re.compile(r"[*?\[{][^\s;|&<>()]*" + SECRET_EXT_RE.pattern, re.I)  # *.pw · s?.pw · *.{pw,cnf} · --include=*.pw
 META_ONLY_RE = re.compile(
     r"^\s*(?:ls|stat|wc\s+-c|test\s+-[sfe]|\[\s+-[sfe]|test-path|get-item|get-childitem|dir)\b[^|;&<>`()\r\n]*$", re.I)
 READ_CMD_RE = re.compile(r"\s*(?:cat|type|get-content|gc|ls|dir|stat|test-path|head|tail|wc|cut|grep|"
@@ -42,10 +43,12 @@ WRITE_RE = re.compile(
     r"rename-item|new-item|ni|del|erase|ri|mi|cpi|sc|ac|clear-content|truncate|dd|perl\s+-\S*i|python3?|py)\b")
 DELETE_RE = re.compile(r"\b(?:rm|rmdir|rd|del|erase|ri|remove-item|mv|move-item|mi|rename-item|ren)\b")
 STATE_NAMES_RE = re.compile(r"auth-lock|retry-allow|prompts\.jsonl|run-log\.tsv|server/+attempt\b")
-SELF_RE = re.compile(r"(?<![\w-])(?:server_hooks\.py|server-unlock\.sh|server-guard\.sh|server_common)\b")
+# 판정기·공용 모듈: 파일 경로로 부르든(server_hooks.py) 모듈로 부르든(import server_hooks · -m server_hooks ·
+# import server_run → .sc) 같은 것이다. 접속층을 스크립트 경로로 부르는 정상 실행(server_run.py)은 걸지 않는다.
+SELF_RE = re.compile(r"(?<![\w-])(?:server_hooks|server_common|server-unlock\.sh|server-guard\.sh)\b"
+                     r"|\b(?:import|from)\s+server_run\b|-m\s+server_run\b")
 _CMD_POS = r"(?:^|[;&|({\n]|\$\(|\b(?:then|do|exec|env|nohup|time|source)\b|(?:^|\s)\.(?=\s))\s*(?:\w+=\S*\s+)*"
-INTERP_RE = re.compile(_CMD_POS + r"(?:\S*/)?(?:py|pythonw?3?|bash|sh|zsh|pwsh|powershell)(?:\.exe)?\b"
-                       r"|\b(?:import|from)\s+server_common")
+INTERP_RE = re.compile(_CMD_POS + r"(?:\S*/)?(?:py|pythonw?3?|bash|sh|zsh|pwsh|powershell)(?:\.exe)?\b")
 SELF_EXEC_RE = re.compile(_CMD_POS + r"\S*(?<![\w-])(?:server_hooks\.py|server-unlock\.sh)\b")  # 셔뱅 직접 실행
 CD_RE = re.compile(r"(?:^|[;&|(\n]|\bthen|\bdo)\s*(?:cd|pushd|chdir|set-location|sl)\s+(?:-\w+\s+)*([^\s;|&<>()]+)")
 CONNECT_RE = re.compile(
@@ -132,7 +135,7 @@ def guard_file_tool(tool, ti):
                 block("R2", "server 상태 파일(잠금·인증 중·재시도 허용·발화·실행 기록)은 바꾸지 않는다.")
     if tool == "Grep":
         glob = str(ti.get("glob") or "")
-        if SECRET_RE.search(glob) or re.search(r"\.(?:pw|cnf)\b", glob, re.I):
+        if SECRET_EXT_RE.search(glob):
             block("R1", "서버 비밀 파일은 검색하지 않는다.")
         for p in forms:
             if under(p, SECRETS, "secrets") and slash(p).rsplit("/", 1)[-1] not in (sc.LEDGER,):
@@ -220,8 +223,19 @@ def guard(data):
 
 # ── 잠금 해제 ────────────────────────────────────────────────────
 
+def unattended():
+    """사람이 없는 세션(claude -p·SDK) — 그 프롬프트는 다른 Claude 가 쓴 글이다(실측: ATTENDED=0 · ENTRYPOINT=sdk-cli,
+    대화형은 1 · cli). 값이 없는 옛 판은 사람 있음으로 본다."""
+    return (os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0"
+            or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"))
+
+
 def unlock(data):
     prompt = str(data.get("prompt", ""))
+    if unattended():  # 승인 문구 후보로 남기지도, 「다시」로 풀지도 않는다
+        if sc.read_locks(STATE) or sc.read_attempt(STATE) is not None:
+            print("[server] 비대화 세션이라 발화를 기록하지 않고 「다시」도 받지 않습니다. 잠금은 사용자 대화 세션에서 풉니다.")
+        return
     try:
         sc.record_prompt(STATE, prompt)
     except OSError:

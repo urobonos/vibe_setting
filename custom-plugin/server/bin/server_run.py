@@ -11,7 +11,8 @@ usage: server_run.py <이름> <script...> --approval "<사용자 발화 그대�
 - 인증은 1회만. 인증 결과가 실패이거나 불확실하면 잠근다(state/auth-lock). 잠금은 사용자 발화 「<이름> 다시」만 푼다.
   인증 진행 중 표시(state/attempt, O_EXCL + 주인 OS 잠금)로 동시 인증을 막고, 인증이 끝나면 지운다.
   도중에 죽은 실행은 그 표시가 남아 잠긴 쪽으로 둔다. 비밀번호는 서버가 password 방식을 받을 때만 보낸다(auth_none 먼저).
-- 승인 문구는 승인 낱말(예·진행·시작·실행·승인)이 든 최근 60분 사용자 발화(state/prompts.jsonl, UserPromptSubmit hook 이 기록)여야 한다.
+- 승인 문구는 최근 60분 사용자 발화(state/prompts.jsonl, UserPromptSubmit hook 이 기록)이면서, 보낼 스크립트를 마지막으로
+  고친 뒤의 발화이고, 발화 전체가 승인 대답(sc.is_yes)이어야 한다 — sc.approval_check.
 - 비밀은 메모리로만 읽는다(argv·env·로그·화면 없음). 서버에 파일을 만들지 않는다(base64 → bash -c 인자, stdin=/dev/null).
 - 호스트 키는 server_known_hosts 에 있는 것만. 처음 보는 키는 --trust-fp 가 같고, 사용자가 그 지문을 대화창에 붙여 넣었을 때만 등록.
 - 옛 OpenSSH(이미지 서버 5.3)는 지원하지 않는다: paramiko 5.x 에 ssh-rsa 호스트 키·sha1 키 교환이 없다(대장 방식 legacy).
@@ -309,11 +310,15 @@ def body(a, ctx):
         die(11, "### FORBIDDEN (읽기 조회에서 금지 — 인계 묶음 03 §6.1)\n  " + "\n  ".join(hits))
     if not a.approval.strip():
         die(12, "### APPROVAL MISSING (--approval 에 사용자 승인 발화를 그대로)")
-    if not sc.has_yes(a.approval):
-        die(12, "### APPROVAL NOT A YES (승인 낱말 예·네·진행·시작·실행·승인 이 든 사용자 발화여야 함 — 요청 문장은 승인이 아니다)")
-    said = sc.approval_seen(a.state_dir, a.approval)
+    said, why = sc.approval_check(a.state_dir, a.approval, max(os.path.getmtime(p) for p, _ in scripts))
     if said is None:
-        die(12, "### APPROVAL NOT FOUND (최근 60분 사용자 발화와 같거나 그 안의 6자 이상이어야 함 — 지어내지 않는다)")
+        die(12, {
+            "NOT FOUND": "### APPROVAL NOT FOUND (최근 60분 사용자 발화와 같거나 그 안의 6자 이상이어야 함 — 지어내지 않는다)",
+            "BEFORE SCRIPT": "### APPROVAL BEFORE SCRIPT (스크립트를 마지막으로 고치기 전 발화 — 요청 문장·옛 승인은 승인이 "
+                             "아니다. 스크립트를 보여 주고 다시 묻는다)",
+            "NOT A YES": "### APPROVAL NOT A YES (그 발화는 승인 대답이 아님 — 부정이 있거나 예·네·진행·승인 이 끝·머리에 "
+                         "없음. 대화 글로 「예」·「진행」 답을 받는다)",
+        }[why])
     use_su = srv["mode"] == "su"
     cmd = build_command("\n".join(t for _, t in scripts), use_su)
     dev_pw = read_secret(a.secrets_dir, "develop", srv)

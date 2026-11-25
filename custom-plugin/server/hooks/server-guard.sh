@@ -4,7 +4,7 @@
 # python 을 못 찾거나 판정기가 죽으면 grep 백스톱으로 비밀 파일·secrets·상태 폴더·hook.php 를 막는다(fail-closed).
 STDIN_DATA="$(cat)"
 
-TRIGGER='\.pw|\.cnf|secrets|auth-lock|retry-allow|attempt|prompts\.jsonl|state[\/]+server|\.claude[\/]+state|server_hooks|server_common|server-unlock|server-guard|hook.*php|php.*hook|%[0-9a-fA-F]{2}|server_run|ssh|scp|sftp|plink|putty|paramiko|expect|mysql|rsync|telnet|kitty|fabric|"Grep"'
+TRIGGER='\.pw|\.cnf|[{,](pw|cnf)[,}]|secrets|auth-lock|retry-allow|attempt|prompts\.jsonl|state[\/]+server|\.claude[\/]+state|server_hooks|server_common|server-unlock|server-guard|hook.*php|php.*hook|%[0-9a-fA-F]{2}|server_run|ssh|scp|sftp|plink|putty|paramiko|expect|mysql|rsync|telnet|kitty|fabric|"Grep"'
 printf '%s' "$STDIN_DATA" | grep -qiE "$TRIGGER" || exit 0
 
 # shellcheck source=server-py.sh
@@ -17,7 +17,7 @@ if [ -n "${HOOK_PY:-}" ]; then
   if [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]; then exit "$rc"; fi
   echo "[server-guard] 판정기 오류(rc=$rc) — 백스톱으로 판정합니다." >&2
 fi
-if printf '%s' "$STDIN_DATA" | grep -qiE '\.pw|\.cnf|secrets[\/]|state[\/]+server|server[\/]+attempt|auth-lock|retry-allow|server_hooks|server_common|hook.*hook\.php'; then
+if printf '%s' "$STDIN_DATA" | grep -qiE '\.pw|\.cnf|[{,](pw|cnf)[,}]|secrets[\/]|state[\/]+server|server[\/]+attempt|auth-lock|retry-allow|server_hooks|server_common|hook.*hook\.php'; then
   echo "[server-guard] python 판정 불가 — 비밀 파일·secrets·상태 폴더·판정기·hook.php 를 언급하는 호출은 막습니다(백스톱)." >&2
   exit 2
 fi

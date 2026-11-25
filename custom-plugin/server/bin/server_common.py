@@ -100,12 +100,39 @@ def _p(state, name):
     return os.path.join(state, name)
 
 
-def _read_lines(path):
+def _retry_os(fn, *args):
+    """Windows 는 다른 프로세스가 잠깐 연 파일의 열기·지우기를 PermissionError 로 거절한다(3차 검수 실측 1/9855).
+    최대 1초 다시 해 본다 — 그래도 안 되면 그 예외를 그대로 올린다."""
+    for i in range(20):
+        try:
+            return fn(*args)
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.05)
+
+
+def _remove(path):
+    """지운다(없으면 그만). 끝내 못 지우면 False — 표시가 남아 잠긴 쪽으로 보인다."""
     try:
+        _retry_os(os.remove, path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return True
+
+
+def _read_lines(path):
+    def rd():
         with open(path, encoding="utf-8") as f:
             return [ln.rstrip("\r\n").split("\t") for ln in f if ln.strip()]
+    try:
+        return _retry_os(rd)
     except FileNotFoundError:
         return []
+    except (OSError, UnicodeDecodeError):
+        return [["?", "?", "?"]]  # 읽을 수 없으면 깨진 것 — 잠긴 쪽으로 본다
 
 
 def read_locks(state):
@@ -137,7 +164,7 @@ def remove_lock(state, name):
         with open(path, "w", encoding="utf-8") as f:
             f.writelines("\t".join(r) + "\n" for r in keep)
     else:
-        os.remove(path)
+        _remove(path)
     return len(rows) - len(keep)
 
 
@@ -215,10 +242,7 @@ def end_attempt(state, fd):
     os.close(fd)
     row = read_attempt(state)
     if row is not None and len(row) > 1 and row[1] == str(os.getpid()):
-        try:
-            os.remove(_p(state, "attempt"))
-        except FileNotFoundError:
-            pass
+        _remove(_p(state, "attempt"))
 
 
 def drop_dead_attempt(state, name):
@@ -226,11 +250,7 @@ def drop_dead_attempt(state, name):
     row = read_attempt(state)
     if row is None or row[0] != name or attempt_alive(state):
         return False
-    try:
-        os.remove(_p(state, "attempt"))
-    except FileNotFoundError:
-        pass
-    return True
+    return _remove(_p(state, "attempt"))
 
 
 RETRY_TTL = 3600
@@ -259,10 +279,7 @@ def clear_retry(state, name=None):
     rows = _read_lines(_p(state, "retry-allow"))
     if name is not None and rows and rows[0][0] != name:
         return
-    try:
-        os.remove(_p(state, "retry-allow"))
-    except FileNotFoundError:
-        pass
+    _remove(_p(state, "retry-allow"))
 
 
 # ── 사용자 발화 기록(승인 문구 대조) ──────────────────────────────
@@ -318,18 +335,46 @@ def said_recently(state, text, minutes=60):
 # 인계 묶음 00 §5-1: 승인 문구 「예」「시작」「실행」「진행」. 낱말 단위로 본다(「예시」·「실행 중인」은 승인 아님).
 _YES_RE = re.compile(r"(?:예|네|넵|ㅇㅇ|ㅇㅋ|ok|okay|yes|승인|진행|시작|실행)"
                      r"(?:요|해|해요|해줘|해주세요|하세요|하십시오|합니다|하겠습니다|합시다|하자|함|됨|ㄱ)?")
-_BARE_ONLY = {"실행", "시작"}  # 요청 문장에도 흔한 낱말 — 발화 전체가 그 낱말 하나일 때만 승인으로 본다
+_INTERJ = {"예", "네", "넵", "ㅇㅇ", "ㅇㅋ", "ok", "okay", "yes"}  # 대답 머리에 오는 말
+_TAIL_FILLER = {"주세요", "주십시오", "줘", "요", "바랍니다", "부탁해요", "부탁합니다", "부탁드립니다", "please"}
+_NEG_RE = re.compile(r"않|아니|아뇨|말고|하지\s*마|중단|중지|보류|멈춰|기다려|잠깐|"
+                     r"(?:^|\s)(?:안|못)(?=\s|$|해|돼|됨|함|할)|\b(?:no|nope|not|stop|wait|don'?t)\b")
 
 
-def has_yes(text):
-    toks = re.findall(r"[0-9A-Za-z가-힣ㄱ-ㅎ]+", text.lower())
-    return any(_YES_RE.fullmatch(tk) and (tk not in _BARE_ONLY or len(toks) == 1) for tk in toks)
+def is_yes(text):
+    """발화 전체가 승인 대답인가 — 부정이 없고, 승인 낱말이 끝(「…진행해 주세요」)이나 대답 머리(「네 …」)에 있다.
+    「진행 상황 확인해줘」·「승인 대기 건수」·「네 개만 봐줘」처럼 낱말이 문장 가운데 쓰인 요청은 승인이 아니다."""
+    low = text.lower()
+    if _NEG_RE.search(low):
+        return False
+    toks = re.findall(r"[0-9a-z가-힣ㄱ-ㅎ]+", low)
+    while toks and toks[-1] in _TAIL_FILLER:
+        toks.pop()
+    return bool(toks) and (bool(_YES_RE.fullmatch(toks[-1])) or toks[0] in _INTERJ)
 
 
-def approval_seen(state, approval, minutes=60):
-    """승인 낱말이 든 사용자 발화(또는 그 6자 이상 부분)만 승인으로 본다 → 발화 시각 또는 None.
-    요청 문장 속 서버 이름·작업 설명만 옮겨 넣는 것은 승인이 아니다."""
-    return said_recently(state, approval, minutes) if has_yes(approval) else None
+def approval_check(state, approval, not_before=0.0, minutes=60):
+    """--approval 문구를 사용자 발화와 대조 → (발화 시각, "") 또는 (None, 사유).
+    문구는 최근 발화와 같거나 그 안의 6자 이상 조각이어야 하고, 그 발화가 not_before(보낼 스크립트를 마지막으로
+    고친 시각) 뒤여야 하며, 발화 전체가 승인 대답이어야 한다(is_yes — 잘라 낸 조각이 아니라 원 발화로 본다).
+    사유: NOT FOUND · BEFORE SCRIPT(스크립트를 쓰기 전 발화 — 요청 문장·옛 승인) · NOT A YES."""
+    want = _norm_text(approval)
+    why = "NOT FOUND"
+    if not want:
+        return None, why
+    t = time.time()
+    for r in reversed(load_prompts(state)):
+        said = _norm_text(r["p"])
+        if t - r["t"] > minutes * 60 or not (want == said or (len(want) >= APPROVAL_MIN_PART and want in said)):
+            continue
+        if r["t"] < not_before:
+            why = "BEFORE SCRIPT" if why == "NOT FOUND" else why
+            continue
+        if not is_yes(r["p"]):
+            why = "NOT A YES"
+            continue
+        return r["t"], ""
+    return None, why
 
 
 def hook_php_url(s):
