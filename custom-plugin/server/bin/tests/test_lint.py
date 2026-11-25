@@ -1,4 +1,4 @@
-"""server_lint 단위 대조 — 허용(오탐 0) · 금지(누락 0). 1차 검수 재현 사례 포함."""
+"""server_lint 단위 대조 — 허용(오탐 0) · 금지(누락 0)."""
 import os
 import sys
 
@@ -96,7 +96,7 @@ BAD = {
     "httpd-M": "httpd -M",
     "yum": "yum install -y x",
     "kill": "kill -HUP 123",
-    # 1차 검수 재현
+    # 명령 치환·묶음 명령 안에 숨은 쓰기
     "dq-mktemp": 'T="$(mktemp)"',
     "dq-php-v": 'V="$(php -v 2>&1 | head -1)"',
     "dq-nginxT": 'C="$(nginx -T 2>&1)"',
@@ -160,7 +160,7 @@ BAD = {
     "dd": "dd if=/dev/zero of=/tmp/z count=1",
     "openssl-out": "openssl x509 -in c.pem -out /tmp/c.der",
     "nested-sh-c": "bash -c \"sh -c 'mkdir /tmp/x'\"",
-    # 2차 검수 재현
+    # 함수 본문·산술 안 명령 치환·묶음 옵션
     "function-oneline": "function f { touch /tmp/x; }; f",
     "function-paren": "function f() { rm /tmp/x; }",
     "arith-subst": "echo $(( $(touch /tmp/x; echo 1) + 1 ))",

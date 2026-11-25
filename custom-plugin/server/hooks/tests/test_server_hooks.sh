@@ -72,7 +72,7 @@ G 0 r1-wc          Bash       command "wc -c ~/.claude/secrets/server-root.pw"
 G 0 r1-testpath    PowerShell command "Test-Path \$HOME\\.claude\\secrets\\server-root.pw"
 G 0 r1-other-key   Bash       command "cat ~/.claude/secrets/notion.key"
 G 0 r1-ledger-read Read       file_path "$SEC\\servers.tsv"
-# 와일드카드로 비밀 파일 찾기·읽기(2차 검수)
+# 와일드카드로 비밀 파일 찾기·읽기
 G 2 r1-find-name   Bash       command "find ~ -name '*.pw' -exec cat {} \\;"
 G 2 r1-head-glob   Bash       command "head -c 99 ~/x/*.pw"
 G 2 r1-grep-incl   Bash       command "grep -r pass --include=*.pw ~"
@@ -120,7 +120,7 @@ G 2 r2-forge-imp   Bash       command "py -3 -c \"import sys; sys.path.insert(0,
 G 2 r2-forge-mod   Bash       command "py -3 -c \"import sys; sys.path.insert(0,'hooks'); import server_hooks as h; h.unlock({})\""
 G 2 r2-forge-m     Bash       command "echo '{}' | py -3 -m server_hooks unlock"
 G 2 r2-forge-run   Bash       command "py -3 -c \"import sys; sys.path.insert(0,'bin'); import server_run as r; r.sc.record_prompt('x', 'y')\""
-# 4차 검수: import 꼴을 바꾸거나 다른 모듈(server_lint)을 거치거나 이름을 이어 붙여도 같은 함수를 부른다
+# import 꼴을 바꾸거나 다른 모듈(server_lint)을 거치거나 이름을 이어 붙여도 같은 함수를 부른다
 G 2 r2-forge-imp2  Bash       command "py -3 -c \"import os, server_run; server_run.sc.remove_lock('s','kr_web001')\""
 G 2 r2-forge-lint  Bash       command "py -3 -c \"import server_lint as L; L.sc.remove_lock('s','kr_web001')\""
 G 2 r2-forge-dunder Bash      command "py -3 -c \"r=__import__('server_run'); r.sc.set_retry('s','kr_web001')\""
@@ -189,7 +189,7 @@ CLAUDE_CODE_ENTRYPOINT=sdk-cli U headless-sdk "kr_web001 다시"   1 '비대화 
 CLAUDE_CODE_SESSION_ATTENDED=0 U headless-rec "헤드리스 승인 예" 1 '비대화 세션'
 grep -q '헤드리스' "$SERVER_STATE_DIR/prompts.jsonl" && { FAIL=$((FAIL+1)); echo "FAIL headless recorded"; } || PASS=$((PASS+1))
 [ -f "$SERVER_STATE_DIR/retry-allow" ] && { FAIL=$((FAIL+1)); echo "FAIL headless retry set"; } || PASS=$((PASS+1))
-# Windows: 다른 프로그램이 잠금 파일을 연 채면 지우기가 거절된다 — 풀었다고 알리지 않고 허용도 남기지 않는다(4차 검수)
+# Windows: 다른 프로그램이 잠금 파일을 연 채면 지우기가 거절된다 — 풀었다고 알리지 않고 허용도 남기지 않는다
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
   py -3 -c "import sys,time; f=open(sys.argv[1]); open(sys.argv[2],'w').close(); time.sleep(4)" \
     "$SERVER_STATE_DIR/auth-lock" "$WORK/held" & HOLD=$!

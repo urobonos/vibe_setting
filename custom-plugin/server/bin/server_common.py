@@ -101,7 +101,7 @@ def _p(state, name):
 
 
 def _retry_os(fn, *args):
-    """Windows 는 다른 프로세스가 잠깐 연 파일의 열기·지우기를 PermissionError 로 거절한다(3차 검수 실측 1/9855).
+    """Windows 는 다른 프로세스가 잠깐 연 파일의 열기·지우기를 PermissionError 로 거절한다(실측 약 1/10000).
     최대 1초 다시 해 본다 — 그래도 안 되면 그 예외를 그대로 올린다."""
     for i in range(20):
         try:
@@ -210,7 +210,7 @@ def begin_attempt(state, name):
         fd = os.open(_p(state, "attempt"), os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         return None
-    for _ in range(20):  # 다른 실행·hook 의 주인 확인(attempt_alive)이 그 바이트를 잠깐 쥘 수 있다 — 최대 1초 (4차 검수 1/780)
+    for _ in range(20):  # 다른 실행·hook 의 주인 확인(attempt_alive)이 그 바이트를 잠깐 쥘 수 있다 — 최대 1초 (실측 약 1/780)
         if _try_lock(fd):
             break
         time.sleep(0.05)
