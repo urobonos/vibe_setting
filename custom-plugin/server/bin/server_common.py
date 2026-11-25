@@ -203,13 +203,21 @@ def _unlock(fd):
 
 
 def begin_attempt(state, name):
-    """인증 시작 표시를 O_EXCL 로 만들고 주인 잠금을 쥔다 → fd. 이미 있으면 None(다른 실행이 인증 중이거나 중단됨)."""
+    """인증 시작 표시를 O_EXCL 로 만들고 주인 잠금을 쥔다 → fd. 이미 있으면 None(다른 실행이 인증 중이거나 중단됨).
+    주인 잠금을 끝내 못 쥐면 만든 표시를 거두고 None — 잠금 없이 인증하면 살아 있어도 「끊긴 표시」로 보여 지워질 수 있다."""
     os.makedirs(state, exist_ok=True)
     try:
         fd = os.open(_p(state, "attempt"), os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         return None
-    _try_lock(fd)
+    for _ in range(20):  # 다른 실행·hook 의 주인 확인(attempt_alive)이 그 바이트를 잠깐 쥘 수 있다 — 최대 1초 (4차 검수 1/780)
+        if _try_lock(fd):
+            break
+        time.sleep(0.05)
+    else:
+        os.close(fd)
+        _remove(_p(state, "attempt"))  # 아직 빈 표시라 다른 쪽은 「?」로 보고 지우지 않는다 — 우리 것만 거둔다
+        return None
     os.lseek(fd, 0, os.SEEK_SET)
     os.write(fd, f"{name}\t{os.getpid()}\t{now()}\n".encode("utf-8"))
     return fd

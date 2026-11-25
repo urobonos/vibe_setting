@@ -189,6 +189,15 @@ CLAUDE_CODE_ENTRYPOINT=sdk-cli U headless-sdk "kr_web001 다시"   1 '비대화 
 CLAUDE_CODE_SESSION_ATTENDED=0 U headless-rec "헤드리스 승인 예" 1 '비대화 세션'
 grep -q '헤드리스' "$SERVER_STATE_DIR/prompts.jsonl" && { FAIL=$((FAIL+1)); echo "FAIL headless recorded"; } || PASS=$((PASS+1))
 [ -f "$SERVER_STATE_DIR/retry-allow" ] && { FAIL=$((FAIL+1)); echo "FAIL headless retry set"; } || PASS=$((PASS+1))
+# Windows: 다른 프로그램이 잠금 파일을 연 채면 지우기가 거절된다 — 풀었다고 알리지 않고 허용도 남기지 않는다(4차 검수)
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*)
+  py -3 -c "import sys,time; f=open(sys.argv[1]); open(sys.argv[2],'w').close(); time.sleep(4)" \
+    "$SERVER_STATE_DIR/auth-lock" "$WORK/held" & HOLD=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$WORK/held" ] && break; sleep 0.3; done
+  U held-file        "kr_web001 다시"     1 '지우지 못했습니다'
+  [ -f "$SERVER_STATE_DIR/retry-allow" ] && { FAIL=$((FAIL+1)); echo "FAIL held retry left"; } || PASS=$((PASS+1))
+  wait "$HOLD";;
+esac
 U unlock           "kr_web001 다시"     0 '잠금을 풀고'
 [ "$(cut -f1 "$SERVER_STATE_DIR/retry-allow" 2>/dev/null)" = kr_web001 ] && PASS=$((PASS+1)) || { FAIL=$((FAIL+1)); echo "FAIL retry-allow not set"; }
 grep -q '장영환 승인 kr_web001 예' "$SERVER_STATE_DIR/prompts.jsonl" 2>/dev/null && FAIL=$((FAIL+1)) && echo "FAIL prompt-precheck"

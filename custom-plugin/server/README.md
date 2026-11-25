@@ -57,7 +57,8 @@
 | `run-log.tsv` | 승인 뒤 시도의 시작·끝 줄(시각·이름·환경·스크립트·승인 문구·끝 코드). IP·비밀 없음 |
 
 ## 시험 (실서버·실비밀은 쓰지 않는다)
-- `py -3 bin/tests/test_approval.py` — 승인 대답 판정·시각 순서
+- `py -3 bin/tests/test_approval.py` — 승인 대답 판정·시각 순서·비대화 세션
+- `py -3 bin/tests/test_state.py` — 인증 중 표시 주인 잠금 경합
 - `py -3 bin/tests/test_lint.py` — 금지 패턴 오탐·누락 대조
 - `bash hooks/tests/test_server_hooks.sh` — 가드·발화 hook
 - `powershell -ExecutionPolicy Bypass -File bin/tests/test_server_run.ps1` — Docker 가짜 sshd(동시 실행·재시도 허용·잠금 포함)

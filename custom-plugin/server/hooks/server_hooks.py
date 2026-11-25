@@ -258,6 +258,13 @@ def unlock(data):
             sc.set_retry(STATE, name)  # 허용을 먼저 쓴다 — 잠금·표시를 지우는 사이에 다른 이름이 지나가지 않게
             sc.drop_dead_attempt(STATE, name)
             sc.remove_lock(STATE, name)
+            att2 = sc.read_attempt(STATE)
+            left = [r[0] for r in sc.read_locks(STATE)] + ([att2[0]] if att2 else [])
+            if name in left or "?" in left:  # 다른 프로그램이 파일을 쥐고 있어 못 지움 — 풀었다고 알리지 않는다
+                sc.clear_retry(STATE, name)  # 남은 허용이 다른 서버를 60분 RETRY ONLY 로 막지 않게
+                print(f"[server] 「{name} 다시」 — 잠금·인증 중 표시를 지우지 못했습니다(다른 프로그램이 파일을 쥐고 있을 수 있음). "
+                      f"{name} 은 아직 잠겨 있습니다. 잠시 뒤 다시 「{name} 다시」라고 입력해 주세요.")
+                return
             rest = [x for x in names if x != name]
             print(f"[server] 「{name} 다시」 — {name} 잠금을 풀고 {name} 1회만 재시도를 허용합니다."
                   + (f" 남은 잠금: {', '.join(rest)}." if rest else "")
