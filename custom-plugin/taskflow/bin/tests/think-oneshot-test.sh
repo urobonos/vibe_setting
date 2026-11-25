@@ -299,6 +299,23 @@ bash "$SUT" discard --yes > /dev/null 2>&1
 FP=claude_feat00305_nov25.txt; mreset; rm -f "$RQ/$FP"; req m_ok "KIND: FEAT\nMODE: measure\nMEASURE_DIR: $MD\nPUBLISH: $FP"
 check "FEAT measure · feat 이름 발행 → 0" 0 "$(FAKE_PUB=$FP T m_ok)"; check "feat 요청서 발행 · 커밋" "yes 1" "$([ -f "$RQ/$FP" ] && echo yes) $(ahead)"
 bash "$SUT" discard --yes > /dev/null 2>&1; rm -f "$RQ/$FP"
+echo "== 비밀값 판정 — 실값은 잡고 검사 스크립트(패턴 · 변수 참조)는 통과 =="
+eval "$(sed -n '/^SECRET_PATTERN_RE=/p; /^pub_secret() {/,/^}/p; /^pub_content() {/,/^}/p' "$SUT")"
+sec() { printf '%s\n' "$1" > "$TMP/sec.txt"; pub_content "$TMP/sec.txt"; }
+PEMB=$(printf 'MIIEowIBAAKCAQEA%.0s' 1 2 3 4)
+for v in 'password = hunter2secret' 'api_key="Zx81kLmn0pq"' "secret='ab+cd/ef=='" 'token=ghp0123456789' \
+         'aws AKIAABCDEFGHIJKLMNOP' 'sk-abcdefghijklmnopqrstuvwx' "$(printf -- '-----BEGIN RSA PRIVATE KEY-----\n%s\n-----END RSA PRIVATE KEY-----' "$PEMB")" \
+         "\"private_key\": \"-----BEGIN PRIVATE KEY-----\\n$PEMB\\n-----END PRIVATE KEY-----\\n\"" \
+         "$(printf -- 'key: |\n  -----BEGIN RSA PRIVATE KEY-----\n  Proc-Type: 4,ENCRYPTED\n\n  %s\n  -----END RSA PRIVATE KEY-----' "$PEMB")" \
+         'password="S3cr3t?Pass1"' "password='Xy7!(kq9Z)'" 'api_key="abc|defgh12"' 'DB_PASSWORD=Pa*ssw0rd!' 'token=abc\def123' 'DB_PASSWORD="Qw3rty!(2024)"'; do
+  check "실값 잡음: ${v%%$'\n'*}" '키 · 비밀값' "$(sec "$v")"
+done
+for v in "grep -qiE 'AKIA[0-9A-Z]{16}|-----BEGIN' \"\$f\"" 'token=$(cat "$TOKEN_FILE")' 'api_key="${API_KEY}"' 'password=$DB_PASS' \
+         "token = '[A-Za-z0-9]{20,}'" 'secret=(\S+)' 'printf -- "-----BEGIN RSA PRIVATE KEY-----\n"' 'password = abc' \
+         "$(printf -- 'grep -c -- "-----BEGIN RSA PRIVATE KEY-----" f\n\nsetup SHA:\n0123456789abcdef0123456789abcdef01234567')" \
+         "re='(password|secret)=(.+)'" 'token=(\S+)'; do
+  check "패턴 · 참조 통과: $v" '' "$(sec "$v")"
+done
 echo "== red team 사전 점검 게이트 =="
 eval "$(grep -m1 '^REDTEAM_MARK=' "$SUT")"; eval "$(sed -n '/^redteam_problem() {/,/^}/p' "$SUT")"
 rt() { printf '%b' "$1" > "$TMP/rt.txt"; redteam_problem "$TMP/rt.txt"; }
@@ -358,12 +375,12 @@ check "m_reqmiss 사유" yes "$(has '근거 사본 없음: ref/req1-zz.txt' "$TM
 ( . "$(dirname "$SUT")/lib/claude-run.sh"; ( ( sleep 20 & sleep 20 & wait ) & ( sleep 20 & wait ) & wait ) & pp=$!; sleep 1
   n1=$(msys_tree $pp 1 | wc -w); na=$(msys_tree $pp | wc -w); kill_tree $pp; echo "$n1 $na" ) > "$TMP/tree.txt" 2>&1
 check "msys_tree 직계만(자식 2)" 2 "$(cut -d' ' -f1 "$TMP/tree.txt")"; check "msys_tree 전체(자식 2 + 손자 3)" 5 "$(cut -d' ' -f2 "$TMP/tree.txt")"
-( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
+( F="$SUT"; eval "$(sed -n '/^SECRET_PATTERN_RE=/p; /^pub_secret() {/,/^}/p; /^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
   REQDIR="$TMP/gs/rq"; run="$TMP/gs/run"; mkdir -p "$REQDIR/ref" "$run/pub-before"; printf 'a\n' > "$REQDIR/ref/req1-a.txt"
   PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""
   printf 'password = hunter2secret\n' > "$REQDIR/ref/req1-a.txt"; printf '근거 ref/req1-a.txt md5 x\n' > "$REQDIR/claude_x.txt"
   pub_own; PUB_GATED=1; pub_withdraw ) > "$TMP/gs.txt" 2>&1
-( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
+( F="$SUT"; eval "$(sed -n '/^SECRET_PATTERN_RE=/p; /^pub_secret() {/,/^}/p; /^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
   REQDIR="$TMP/gq/rq"; run="$TMP/gq/run"; mkdir -p "$REQDIR/ref" "$run/pub-before"; printf 'a\n' > "$REQDIR/ref/req1-a.txt"
   PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""
   printf 'secret = abcdefgh\n' > "$REQDIR/ref/new.txt"; printf 'password = hunter2secret\n' > "$REQDIR/ref/req1-a.txt"
@@ -376,7 +393,7 @@ check "요청서 먼저 격리 뒤 신호 — 비밀값 든 기존 사본 격리
 check "거부 도중 신호 무시 — 사유 출력 · 4" "4 1 0" "$rjc $(grep -c '게이트 거부' "$TMP/rj.txt") $(grep -c on_sig "$TMP/rj.txt")"
 ( eval "$(sed -n '/^restore() {/,/^}/p' "$SUT")"; g() { [ "$1" = reset ] && kill -TERM $BASHPID; return 0; }; trap 'echo on_sig; exit 143' TERM; LST="$TMP"
   restore "$TMP" b; echo done ) > "$TMP/rs.txt" 2>&1
-( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p' "$F")"
+( F="$SUT"; eval "$(sed -n '/^SECRET_PATTERN_RE=/p; /^pub_secret() {/,/^}/p; /^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p' "$F")"
   REQDIR="$TMP/sp ace/rq"; run="$TMP/sp ace/run"; mkdir -p "$REQDIR/ref" "$run/quarantine"
   PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; printf 's\n' > "$REQDIR/ref/new.txt"; printf 'ref/new.txt md5 x\n' > "$REQDIR/claude_x.txt"
   pub_own; echo "$OWN" ) > "$TMP/spc.txt" 2>&1
@@ -393,7 +410,7 @@ check "격리 도중 끊겨도 원본 자리가 비지 않음" new "$(cat "$TMP/
   pub_pull a.txt quarantine; echo "a=$?"; pub_pull b.txt quarantine; echo "b=$?"; pub_pull c.txt quarantine; echo "c=$?"; pub_pull d.txt quarantine; echo "d=$?"; echo "OWN=$OWN" ) > "$TMP/pf.txt" 2>&1
 check "보관 실패 — 이전본 덮어씀 2 · mv 0 · 못 치움 1(둘)" "a=2 b=0 c=1 d=1 OWN=c.txt d.txt" "$(grep -E '^(a|b|c|d|OWN)=' "$TMP/pf.txt" | tr '\n' ' ' | sed 's/ $//')"
 check "보관 실패 — 자리 상태" "old gone pii pii pii" "$(cat "$TMP/pf/rq/a.txt") $([ -e "$TMP/pf/rq/b.txt" ] && echo left || echo gone) $(cat "$TMP/pf/run/quarantine/b.txt") $(cat "$TMP/pf/rq/c.txt") $(cat "$TMP/pf/rq/d.txt")"
-( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
+( F="$SUT"; eval "$(sed -n '/^SECRET_PATTERN_RE=/p; /^pub_secret() {/,/^}/p; /^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
   REQDIR="$TMP/fw/rq"; run="$TMP/fw/run"; mkdir -p "$REQDIR/ref" "$run/pub-before"; printf 'a\n' > "$REQDIR/ref/req1-a.txt"
   PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""; PUB_GATED=""; PUB_STORED=""
   printf 'password = hunter2secret\n' > "$REQDIR/ref/req1-a.txt"; printf '근거 ref/req1-a.txt md5 x\n' > "$REQDIR/claude_x.txt"
@@ -401,7 +418,7 @@ check "보관 실패 — 자리 상태" "old gone pii pii pii" "$(cat "$TMP/pf/r
   pub_withdraw ) > "$TMP/fw.txt" 2>&1
 check "격리 실패면 격리했다 · 격리분 알림 없음" "0 0 1" "$(grep -c '격리했다' "$TMP/fw.txt") $(grep -c '격리분' "$TMP/fw.txt") $(grep -c '그 자리에 남았다' "$TMP/fw.txt")"
 check "보관 실패 — WARN 버림 1 · 남음 2" "1 2" "$(grep -c '버렸다' "$TMP/pf/run/WARN.md") $(grep -c '그 자리에 남았다' "$TMP/pf/run/WARN.md")"
-( F="$SUT"; eval "$(sed -n '/^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
+( F="$SUT"; eval "$(sed -n '/^SECRET_PATTERN_RE=/p; /^pub_secret() {/,/^}/p; /^pub_content() {/,/^}/p; /^ref_paths()/p; /^req_names()/p; /^cite_paths()/p; /^snap_req()/p; /^pub_pull() {/,/^}/p; /^pub_own() {/,/^}/p; /^pub_fixed()/p; /^pub_withdraw() {/,/^}/p' "$F")"
   REQDIR="$TMP/wq/rq"; run="$TMP/wq/run"; mkdir -p "$REQDIR/ref" "$run/pub-before" "$run/quarantine"
   PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""; PUB_GATED=""
   printf 'x@example.com\n' > "$REQDIR/claude_x.txt"; pub_withdraw ) > "$TMP/wq.txt" 2>&1

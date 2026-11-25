@@ -189,12 +189,41 @@ fm_iss() { # $1 = 이슈 문서. frontmatter `이슈:` 값 (frontmatter · 키�
   awk 'NR == 1 { if ($0 !~ /^---/) exit; next } { sub(/\r$/, "") } /^---/ { exit } /^이슈:/ { sub(/^이슈:[ \t]*/, ""); print; exit }' "$1" 2>/dev/null
 }
 
+# 실값 비밀이 있으면 0 — AKIA · sk- · PEM 본문 · `키 = 값`.
+#   PEM = `-----BEGIN … -----` 헤더 바로 뒤(같은 줄 `\n` 뒤 = JSON 한 줄 키, 또는 다음 줄 — 들여쓰기 · Proc-Type/DEK-Info ·
+#   빈 줄 1개 허용)에 40자+ base64 본문. 헤더만 든 검사 스크립트 줄과, 헤더에서 떨어진 SHA 같은 줄은 본문이 아니다.
+#   `키 = 값` 은 따옴표를 벗긴 값이 6자 이상이고 참조 · 패턴 꼴이 아닐 때 실값이다. 참조 · 패턴 꼴 = `$`(변수 · ${ · $( ) ·
+#   문자 클래스 [..] · 반복 {n,} · \S \w \d \s(맨 앞 · ( [ | 뒤, 또는 뒤에 수량자) · .* .+ .? · 맨 앞 ^ · (..|..) 교대.
+#   `?` `(` `|` `*` 하나 든 실제 비밀번호(S3cr3t?Pass1 · Xy7!(kq9Z))는 실값으로 잡는다 — 근거 사본 검사 스크립트 오탐만 걷는다
+SECRET_PATTERN_RE='\$|\[[^]]*\]|\{[0-9]+,?[0-9]*\}|(^|[(|[])\\[SsWwDd]|\\[SsWwDd][*+?{]|\.[*+?]|^\^|\([^)]*\|[^)]*\)'
+pub_secret() { # $1 = 파일
+  local v
+  grep -qE 'AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,}' "$1" && return 0
+  awk '{ sub(/\r$/, ""); l = $0; sub(/^[ \t]+/, "", l) }
+    l ~ /-----BEGIN [A-Z0-9 ]+-----/ {
+      if (match(l, /-----BEGIN [A-Z0-9 ]+-----(\\n|[ \t])+[A-Za-z0-9+\/=]+/)) {
+        s = substr(l, RSTART, RLENGTH); sub(/^.*-----(\\n|[ \t])+/, "", s); if (length(s) >= 40) { f = 1; exit }
+      }
+      h = 1; b = 0; next }
+    h && l ~ /^(Proc-Type|DEK-Info):/ { next }
+    h && l == "" && !b { b = 1; next }
+    h && l ~ /^[A-Za-z0-9+\/=]+$/ && length(l) >= 40 { f = 1; exit }
+    { h = 0 }
+    END { exit !f }' "$1" && return 0
+  while IFS= read -r v; do
+    v=${v#*=}; v=${v#"${v%%[![:space:]]*}"}
+    case "$v" in \"*) v=${v#\"}; v=${v%%\"*} ;; \'*) v=${v#\'}; v=${v%%\'*} ;; esac
+    printf '%s' "$v" | grep -qE "$SECRET_PATTERN_RE" && continue
+    [ ${#v} -ge 6 ] && return 0
+  done < <(grep -oiE "(password|passwd|secret|api[_-]?key|token)[[:space:]]*=[[:space:]]*(\"[^\"]*\"|'[^']*'|[^[:space:]]+)" "$1")
+  return 1
+}
+
 # 발행 파일 내용 검사(이메일 · 키 · 호스트) — 요청서와 근거 사본 공통. 문제 없으면 빈 출력
 pub_content() { # $1 = 파일
   local f="$1" h
   grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$f" && { echo "이메일(PII)"; return; }
-  grep -qiE 'AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,}|-----BEGIN|(password|passwd|secret|api[_-]?key|token)[[:space:]]*=[[:space:]]*[^[:space:]]{6,}' "$f" \
-    && { echo "키 · 비밀값"; return; }
+  pub_secret "$f" && { echo "키 · 비밀값"; return; }
   h=$(grep -oE '(^|[^0-9.])([0-9]{1,3}\.){3}[0-9]{1,3}($|[^0-9.])' "$f" | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' \
       | grep -vxE '127\.0\.0\.1|0\.0\.0\.0' | head -1)
   [ -z "$h" ] || { echo "호스트 $h (127.0.0.1 밖)"; return; }
