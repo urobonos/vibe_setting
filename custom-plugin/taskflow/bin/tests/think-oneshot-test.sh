@@ -20,6 +20,7 @@ printf 'vendor/\n' > "$R/.gitignore"
 : > "$R/vendor/bin/phpunit"
 printf 'x\n' > "$R/app/x.php"
 printf '# ISS-1 기존\r\n상태: 대기\r\n' > "$R/docs/wbs/issue/pending/2026-11-01-ISS-1-a.md"
+printf '# 규약\r\n\r\n**예외 도메인:** `local.test` · `Example.com`\r\n' > "$R/docs/wbs/issue/README.md"
 printf 'ISS-1\tMember\r\nISS-90\tCall\r\nISS-91\tCall\r\nISS-92\tCall\r\n' > "$R/docs/wbs/tools/iss-domain-map.tsv"
 cat > "$R/docs/wbs/tools/iss-list.py" <<'PY'
 import sys, os, re
@@ -75,6 +76,10 @@ case "$FAKE_ACT" in
   badsha)   rec "근거 $SIDE_SHA"; res 완료 "docs(wbs): ISS-1 기록" ;;
   goodsha)  rec "근거 $ANC_SHA · BE abc1234def"; res 완료 "docs(wbs): ISS-1 기록" ;;
   return)   res 반환 "" ;;
+  feat|feat_iss) mkdir -p docs/wbs/feature; printf '| FEAT-003 | 인증·권한 | 4 | FEAT-003-04 |\r\n' >> docs/wbs/feature/FEAT-LIST.md
+            printf '상태: DONE · 담당 a***@corp.invalid · 예시 user@EXAMPLE.com\r\n' > docs/wbs/feature/2026-11-25-feat-003-04.md; res 완료 "docs(wbs): FEAT-003-04 종결" ;;
+  feat_out) mkdir -p docs/wbs/feature; printf 'x\r\n' > docs/wbs/feature/FEAT-LIST.md; printf 'z\n' >> app/x.php; res 완료 "docs(wbs): FEAT 기록" ;;
+  feat_pii) mkdir -p docs/wbs/feature; printf '담당 abc@corp.invalid · 예시 u@local.test\r\n' > docs/wbs/feature/2026-11-25-feat-x.md; res 완료 "docs(wbs): FEAT 기록" ;;
   return_dirty) rec 기록; res 반환 "" ;;
   noresult) rec 기록 ;;
   noresult_new) printf '# ISS-7\r\n' > docs/wbs/issue/pending/2026-11-18-ISS-7-n.md ;;
@@ -187,6 +192,23 @@ bash "$SUT" settle > "$TMP/settle1.txt" 2>&1; check "settle exit" 0 $?
 check "settle 은 develop 을 옮기지 않는다" 1 "$(ahead)"
 check "ff 대상 · 부모 출력" yes "$(has "ff 대상: $(git -C "$R" rev-parse wip/think-oneshot) · 부모 = 현재 develop $(git -C "$R" rev-parse develop)" "$TMP/settle1.txt")"
 ops; check "OPS ff 뒤 미반영 0" 0 "$(ahead)"
+
+echo "== KIND: FEAT — docs/wbs/feature/** 허용 =="
+req feat_iss; check "KIND 없는 요청이 feature 를 고치면 → 4" 4 "$(T feat_iss)"; check "feat_iss 사유" yes "$(has '허용 밖 경로: docs/wbs/feature' "$TMP/out-feat_iss.txt")"
+check "ISS 프롬프트 범위 그대로" yes "$(has 'docs/wbs/issue/\*\* 와 docs/wbs/tools/iss-domain-map.tsv 뿐' "$TMP/prompt.txt")"
+req feat_kind "KIND: MIG"; check "KIND 값 오류 → 1" 1 "$(T feat_kind)"
+req feat_out "KIND: FEAT"; check "FEAT 요청도 그 밖 경로는 → 4" 4 "$(T feat_out)"; check "feat_out 사유" yes "$(has '허용 밖 경로: app/x.php' "$TMP/out-feat_out.txt")"
+req feat_pii "KIND: FEAT"; check "feature 문서 이메일 원문 → 4" 4 "$(T feat_pii)"; check "feat_pii 사유 · 값 안 찍음" "yes no" "$(has '이메일 원문 1건' "$TMP/out-feat_pii.txt") $(has 'abc@' "$TMP/out-feat_pii.txt")"
+check "FEAT 거부 뒤 커밋 없음 · 깨끗" "0 0" "$(ahead) $(dirty)"
+req feat "KIND: FEAT\nTARGETS: FEAT-003-04, ISS-1"; check "FEAT 기록 → 0" 0 "$(T feat)"; check "FEAT 커밋 1개" 1 "$(ahead)"
+check "FEAT 프롬프트 — feature 범위 · FEAT-LIST · 시트 안 건드림" "yes yes yes" "$(has '고칠 수 있는 파일은 docs/wbs/feature/\*\*' "$TMP/prompt.txt") $(has 'FEAT-LIST.md 표도 같이' "$TMP/prompt.txt") $(has '시트 FEAT 탭은 건드리지 않는다' "$TMP/prompt.txt")"
+check "FEAT 프롬프트 — 범위 밖에 FEAT 없음" no "$(has '범위 밖: .*FEAT 문서' "$TMP/prompt.txt")"
+check "FEAT 대상 — FEAT-LIST 가 더해진다" "FEAT-LIST FEAT-003-04 ISS-1" "$(cat "$TMP/state/pending-targets")"
+printf 'w\n' >> "$R/app/x.php"; git -C "$R" commit -qam "develop 이동 — FEAT 커밋이 rebase · 재검사를 타게"
+bash "$SUT" settle > "$TMP/settle-feat.txt" 2>&1; check "FEAT 레인 rebase settle → 0 (합집합 범위)" 0 $?
+check "FEAT rebase 뒤 부모 = develop" "$(git -C "$R" rev-parse develop)" "$(git -C "$R" rev-parse wip/think-oneshot~1)"
+ops; check "FEAT OPS ff 뒤 미반영 0" 0 "$(ahead)"
+check "Docblock 상한 1200 · PII 는 600" "1 1" "$(grep -c 'DocblockCitationTest.php "$run/docblock.txt" 1200' "$SUT") $(grep -c 'timeout "${3:-600}"' "$SUT")"
 
 echo "== 등재(예약 번호) → develop 이 앞서 ISS-LIST 충돌 → 재생성 rebase =="
 req register "NEW_ISS: 1"; check "등재 → 0" 0 "$(T register)"

@@ -35,8 +35,10 @@
 # 요청 파일 머리(첫 빈 줄 전까지, 모두 선택):
 #   MODE: measure                  measure 모드. 없으면 doc 모드
 #   MEASURE_DIR: <경로>            measure 모드 필수 — $VERIFY_ROOT/<한 단계>, 안에 setup.sh
-#   TARGETS: ISS-1299, ISS-1377    실행 중이거나 develop 에 아직 안 들어간 레인과 겹치면 기다린다.
+#   TARGETS: ISS-1299, FEAT-003-04 실행 중이거나 develop 에 아직 안 들어간 레인과 겹치면 기다린다.
 #                                  없으면 직렬(그런 레인이 하나라도 있으면 기다린다)
+#   KIND: FEAT                     FEAT 문서 기록 — docs/wbs/feature/** (FEAT-LIST.md 포함)도 고칠 수 있다. 없으면 ISS
+#                                  FEAT run 끼리는 FEAT-LIST.md 를 같이 고치므로 늘 겹친다(TARGETS 에 FEAT-LIST 를 더한다)
 #   NEW_ISS: <개수>                새 ISS 등재 수 — 번호를 전역 예약해 프롬프트에 넣는다. 없으면 새 ISS 금지
 #   PUBLISH: <이름>[, <이름>]      measure 모드에서 발행할 요청서 (docs/wbs/issue/request/ 아래).
 #                                  본문의 ref/ 경로 · req<번호>…txt 이름은 request/ref/ 에 그대로 있어야 한다.
@@ -72,6 +74,8 @@ LOCKLIB="$BIN_DIR/lib/regression-lock.sh"
 
 # 고칠 수 있는 경로 — 이 밖의 변경이 하나라도 있으면 커밋하지 않는다
 ALLOW_RE='^(docs/wbs/issue/.+|docs/wbs/tools/iss-domain-map\.tsv)$'
+ALLOW_FEAT_RE='^(docs/wbs/issue/.+|docs/wbs/tools/iss-domain-map\.tsv|docs/wbs/feature/.+)$'   # KIND: FEAT
+ISS_README=docs/wbs/issue/README.md   # '**예외 도메인:**' 줄 = IssueDocsPiiGuardTest 예외 도메인 정본
 ISS_LIST=docs/wbs/issue/ISS-LIST.md
 DMAP=docs/wbs/tools/iss-domain-map.tsv
 PUB_RE='^claude_iss[0-9]+(s[1-9][0-9]*)?_[a-z]{3}[0-9]{2}\.txt$'   # s<N> = 같은 날 보완판
@@ -141,6 +145,17 @@ chk_isslist() { # $1 = 출력 파일. ISS-LIST 재생성 후 --check, [ERR] 0건
   [ -n "$PY" ] || { echo "python 없음" > "$1"; return 1; }
   ( cd "$LWT" && timeout 300 "$PY" docs/wbs/tools/iss-list.py && timeout 300 "$PY" docs/wbs/tools/iss-list.py --check ) > "$1" 2>&1 || return 1
   ! grep -q '\[ERR\]' "$1"
+}
+# stdin = 더한 줄. 원문 이메일 개수 — IssueDocsPiiGuardTest 와 같은 판정(로컬부가 * 로 끝나면 · 예외 도메인이면 통과).
+# 예외 도메인은 $ISS_README 의 '**예외 도메인:**' 줄에서 읽는다. 줄이 없으면 예외 없이 센다(막는 쪽)
+feat_emails() {
+  local ex l d
+  ex=$(sed -n 's/\r$//; /^\*\*예외 도메인:\*\*/{p;q}' "$LWT/$ISS_README" 2>/dev/null | grep -oE '`[^`]+`' | tr -d '`' | tr 'A-Z' 'a-z')
+  grep -oE '[A-Za-z0-9._%+*-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' | while IFS=@ read -r l d; do
+    case "$l" in *\*) continue ;; esac
+    printf '%s\n' "$ex" | grep -qxF "$(printf '%s' "$d" | tr 'A-Z' 'a-z')" && continue
+    echo x
+  done | wc -l | tr -d ' '
 }
 chk_phpunit() { # $1 = 테스트 파일 / $2 = 출력 파일 / $3 = 상한 초(기본 600)
   [ -f "$LWT/vendor/bin/phpunit" ] || { echo "vendor/bin/phpunit 없음 — init 을 다시 돌린다" > "$2"; return 1; }
@@ -352,7 +367,10 @@ normp() { # ~/ · C:/ · C:\ → /c/…
 parse_header() {
   MODE=$(hdr MODE); MODE="${MODE:-doc}"
   case "$MODE" in doc|measure) ;; *) die "MODE 는 doc 또는 measure: '$MODE'" ;; esac
-  TARGETS=$(hdr TARGETS | grep -oE 'ISS-[0-9]+' | sort -u | tr '\n' ' ' | sed 's/ $//')
+  KIND=$(hdr KIND); KIND="${KIND:-ISS}"
+  case "$KIND" in ISS) ;; FEAT) ALLOW_RE="$ALLOW_FEAT_RE" ;; *) die "KIND 는 ISS 또는 FEAT: '$KIND'" ;; esac
+  TARGETS=$(hdr TARGETS | grep -oE 'ISS-[0-9]+|FEAT-[0-9]+(-[0-9]+)?' | sort -u | tr '\n' ' ' | sed 's/ $//')
+  [ "$KIND" = FEAT ] && [ -n "$TARGETS" ] && TARGETS="FEAT-LIST $TARGETS"   # FEAT run 은 모두 FEAT-LIST.md 를 고친다
   NEW_ISS=$(hdr NEW_ISS); NEW_ISS="${NEW_ISS:-0}"
   case "$NEW_ISS" in [0-9]) ;; *) die "NEW_ISS 는 0~9: '$NEW_ISS'" ;; esac
   PUBLISH=$(hdr PUBLISH | tr ',' ' ')
@@ -435,7 +453,11 @@ reserve_iss() {
 
 # ── run ──────────────────────────────────────────────────────────────────
 build_prompt() { # $1 run 폴더
-  local iss_rule
+  local iss_rule files="docs/wbs/issue/** 와 docs/wbs/tools/iss-domain-map.tsv" outs="MIG·FEAT 문서" feat_rule=""
+  if [ "$KIND" = FEAT ]; then
+    files="docs/wbs/feature/** · docs/wbs/issue/** · docs/wbs/tools/iss-domain-map.tsv" outs="MIG 문서"
+    feat_rule=$'\n'"- FEAT 기록: 기존 FEAT 문서의 상태 · 결과 · 이력 반영과 태스크 종결. 상태를 바꾸면 docs/wbs/feature/FEAT-LIST.md 표도 같이 고친다(형식은 docs/wbs/feature/README.md). 시트 FEAT 탭은 건드리지 않는다(run 뒤 따로 맞춘다)."
+  fi
   if [ -n "$RESV" ]; then
     iss_rule="- ISS 등재: 새 번호는 예약된 $RESV 만 쓴다(다른 레인과 겹치지 않게 셸이 예약했다). iss-list.py --next 는 쓰지 않는다. docs/wbs/tools/iss-domain-map.tsv 에 \`ISS-NNNN<TAB>도메인\` 행(CRLF)을 같이 추가한다. 파생 이슈는 원 이슈와 같은 도메인이다."
   else
@@ -449,9 +471,9 @@ build_prompt() { # $1 run 폴더
 
 ## 범위 — 이 밖이면 아무것도 고치지 말고 '반환'
 - 결정·결과 기록: 기존 ISS 문서의 상태·§4·§5·§6·이력 행 반영, pending/progress/resolved 사이 git mv.
-- ISS 등재: 새 ISS 문서 작성.
-- 고칠 수 있는 파일은 docs/wbs/issue/** 와 docs/wbs/tools/iss-domain-map.tsv 뿐이다.
-- 범위 밖: 판정(UPHELD·회귀 수·순서·심각도 재판정), MIG·FEAT 문서, 사용자 결정이 필요한 일$([ "$MODE" = doc ] && echo ", 요청서·시험 정본 재발행, 측정").
+- ISS 등재: 새 ISS 문서 작성.$feat_rule
+- 고칠 수 있는 파일은 $files 뿐이다.
+- 범위 밖: 판정(UPHELD·회귀 수·순서·심각도 재판정), $outs, 사용자 결정이 필요한 일$([ "$MODE" = doc ] && echo ", 요청서·시험 정본 재발행, 측정").
 
 ## 규칙
 - 커밋하지 않는다. git commit·reset·rebase·checkout·push 를 쓰지 않는다. 셸이 검사한 뒤 커밋한다.
@@ -664,6 +686,9 @@ cmd_run() {
   g add -A
   bad=$(g diff --cached "$base" -U0 -- docs/wbs | bad_shas)
   [ -z "$bad" ] || { info "$used"; reject "$run" "$base" "develop 조상이 아닌 SHA 인용: $(echo $bad)"; }
+  # PII 가드(IssueDocsPiiGuardTest)는 docs/wbs/issue/ 만 본다 — feature 문서의 더한 줄은 여기서 본다(값은 찍지 않는다)
+  bad=$(g diff --cached "$base" -U0 -- docs/wbs/feature | grep '^+' | grep -v '^+++ [ab/]' | feat_emails)
+  [ "$bad" = 0 ] || { info "$used"; reject "$run" "$base" "feature 문서에 이메일 원문 ${bad}건 (PII — 첫글자***@도메인 으로 가린다)"; }
   chk_phpunit tests/unit/IssueDocsPiiGuardTest.php "$run/pii.txt" || { info "$used"; reject "$run" "$base" "PII 가드 실패 ($run/pii.txt)"; }
   chk_phpunit tests/unit/DocblockCitationTest.php "$run/docblock.txt" 1200 ||   # 레인 10개 동시 부하에서 600초 초과 실측(1388 L7 · 1362 L10)
   { info "$used"; reject "$run" "$base" "Docblock 검사 실패 ($run/docblock.txt)"; }
@@ -724,7 +749,8 @@ settle_one() { # 레인 1개 (전역 잠금 · 레인 잠금 안). 실패 시 7 
     # rebase 로 내용이 바뀌었으니 게이트를 다시 돈다.
     # 실패하면 rebase 전 커밋으로 되돌린다 — 되돌리지 않으면 검사 안 된 커밋이 ff 대상으로 나간다
     r=""
-    bad=$(g diff --name-only --no-renames "$BASE" HEAD | grep -vE "$ALLOW_RE"); [ -z "$bad" ] || r="rebase 뒤 허용 밖 경로: $(echo $bad)"
+    # settle 은 요청 머리를 모른다 — 커밋 때 KIND 별 범위로 걸렀으니 여기서는 합집합으로 본다
+    bad=$(g diff --name-only --no-renames "$BASE" HEAD | grep -vE "$ALLOW_FEAT_RE"); [ -z "$bad" ] || r="rebase 뒤 허용 밖 경로: $(echo $bad)"
     [ -n "$r" ] || { bad=$(g diff "$BASE" HEAD -U0 -- docs/wbs | bad_shas); [ -z "$bad" ] || r="rebase 뒤 develop 조상이 아닌 SHA: $(echo $bad)"; }
     [ -n "$r" ] || chk_isslist "$out/settle-check.txt" || r="rebase 뒤 iss-list 검사 실패"
     # 재생성 결과는 줄바꿈만 다를 수 있다(core.autocrlf) — 내용으로 비교하고 worktree 는 커밋 상태로 돌린다
