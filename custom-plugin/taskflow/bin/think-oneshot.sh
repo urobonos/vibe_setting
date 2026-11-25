@@ -142,9 +142,9 @@ chk_isslist() { # $1 = 출력 파일. ISS-LIST 재생성 후 --check, [ERR] 0건
   ( cd "$LWT" && timeout 300 "$PY" docs/wbs/tools/iss-list.py && timeout 300 "$PY" docs/wbs/tools/iss-list.py --check ) > "$1" 2>&1 || return 1
   ! grep -q '\[ERR\]' "$1"
 }
-chk_phpunit() { # $1 = 테스트 파일 / $2 = 출력 파일
+chk_phpunit() { # $1 = 테스트 파일 / $2 = 출력 파일 / $3 = 상한 초(기본 600)
   [ -f "$LWT/vendor/bin/phpunit" ] || { echo "vendor/bin/phpunit 없음 — init 을 다시 돌린다" > "$2"; return 1; }
-  ( cd "$LWT" && timeout 600 php vendor/bin/phpunit --no-coverage "$1" ) > "$2" 2>&1
+  ( cd "$LWT" && timeout "${3:-600}" php vendor/bin/phpunit --no-coverage "$1" ) > "$2" 2>&1
 }
 
 # stdin 텍스트의 SHA 꼴 토큰 중 이 레포 커밋으로 풀리는 것을 "anc <토큰>"(develop 조상) / "non <토큰>" 으로 낸다.
@@ -665,7 +665,8 @@ cmd_run() {
   bad=$(g diff --cached "$base" -U0 -- docs/wbs | bad_shas)
   [ -z "$bad" ] || { info "$used"; reject "$run" "$base" "develop 조상이 아닌 SHA 인용: $(echo $bad)"; }
   chk_phpunit tests/unit/IssueDocsPiiGuardTest.php "$run/pii.txt" || { info "$used"; reject "$run" "$base" "PII 가드 실패 ($run/pii.txt)"; }
-  chk_phpunit tests/unit/DocblockCitationTest.php "$run/docblock.txt" || { info "$used"; reject "$run" "$base" "Docblock 검사 실패 ($run/docblock.txt)"; }
+  chk_phpunit tests/unit/DocblockCitationTest.php "$run/docblock.txt" 1200 ||   # 레인 10개 동시 부하에서 600초 초과 실측(1388 L7 · 1362 L10)
+  { info "$used"; reject "$run" "$base" "Docblock 검사 실패 ($run/docblock.txt)"; }
   msg=$(sed -nE 's/\r$//; s/^COMMIT:[[:space:]]*//p' "$run/RESULT.md" | head -1)
   p=$(commit_msg_problem "$msg"); [ -z "$p" ] || { info "$used"; reject "$run" "$base" "커밋 메시지: $p"; }
 
