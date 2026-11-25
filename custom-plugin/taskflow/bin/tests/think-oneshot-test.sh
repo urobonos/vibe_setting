@@ -60,7 +60,7 @@ echo "fake claude act=$FAKE_ACT cwd=$PWD"
 echo '{"type":"result","total_cost_usd":0.125}'
 res() { printf '## 판정: %s\nCOMMIT: %s\n## 변경 파일\n- x\n%s## 결정 거리\n- 없음\n## HUB 회신\nok\n' "$1" "$2" "${3:-}" > "$run/RESULT.md"; }
 rec() { printf '상태: 진행 · %s\r\n' "$1" >> docs/wbs/issue/pending/2026-11-01-ISS-1-a.md; }
-pub() { printf '%s\n' "$1" > "$RQ/claude_iss1_nov24.txt"; }
+pub() { printf '%s\n' "$1" > "$RQ/${FAKE_PUB:-claude_iss1_nov24.txt}"; }
 MV=$(printf '## 측정값\n- setup develop SHA: %s\n_' "$ANC_SHA"); MV="${MV%_}"
 case "$FAKE_ACT" in
   record|r_*) rec 기록; res 완료 "docs(wbs): ISS-1 결정 기록" ;;
@@ -293,6 +293,9 @@ check "프롬프트 — 백슬래시·탭 금지 · @ 는 가림 꼴만" yes "$(
 check "프롬프트 — 부하 게이트는 CPU 증가분" yes "$(has '20초 사이 CPU 시간이 늘어난 php 가 2개 이상' "$TMP/prompt.txt")"
 check "프롬프트 — DBGroup · 회귀 잠금" yes "$(has 'DBGroup.*regression_lock' "$TMP/prompt.txt")"
 bash "$SUT" discard --yes > /dev/null 2>&1
+FP=claude_feat00305_nov25.txt; mreset; rm -f "$RQ/$FP"; req m_ok "KIND: FEAT\nMODE: measure\nMEASURE_DIR: $MD\nPUBLISH: $FP"
+check "FEAT measure · feat 이름 발행 → 0" 0 "$(FAKE_PUB=$FP T m_ok)"; check "feat 요청서 발행 · 커밋" "yes 1" "$([ -f "$RQ/$FP" ] && echo yes) $(ahead)"
+bash "$SUT" discard --yes > /dev/null 2>&1; rm -f "$RQ/$FP"
 declare -A mwhy=([m_nosha]="setup SHA 없음" [m_nochain]="chain.log 없음" [m_pii]="이메일" [m_noref]="근거 사본 없음" \
   [m_badmd5]="md5 불일치" [m_host]="호스트 10.1.2.3")
 for a in m_nosha m_nochain m_pii m_noref m_badmd5 m_host; do
@@ -419,6 +422,10 @@ rm -f "$TMP/slow.mark" "$TMP/bin/md5sum"
 req m_bad "MODE: measure\nMEASURE_DIR: $TMP/elsewhere"; check "MEASURE_DIR 범위 밖 → 1" 1 "$(T m_bad)"
 ( eval "$(grep -m1 '^PUB_RE=' "$SUT")"; for n in claude_iss1360_nov25.txt claude_iss1360s1_nov25.txt claude_iss1339s12_nov24.txt claude_iss1s_nov24.txt claude_iss1s0_nov24.txt claude_iss1S1_nov24.txt claude_iss1s1s2_nov24.txt claude_iss1_s1_nov24.txt; do [[ "$n" =~ $PUB_RE ]] && printf 1 || printf 0; done ) > "$TMP/pubre.txt"
 check "PUBLISH 이름 — 보완판 s<N> 허용 · 그 밖 꼴 거부" 11100000 "$(cat "$TMP/pubre.txt")"
+( eval "$(grep -m1 '^PUB_FEAT_RE=' "$SUT")"; for n in claude_feat00304_nov17.txt claude_feat0030203_nov12.txt claude_feat00305s2_nov25.txt claude_feat_nov12.txt claude_feat00106_run2_nov11.txt claude_feat00106d9_nov12.txt claude_iss1_nov24.txt; do [[ "$n" =~ $PUB_FEAT_RE ]] && printf 1 || printf 0; done ) > "$TMP/pubfeat.txt"
+check "FEAT PUBLISH 이름 — feat<N>[s<보완>] 만" 1110000 "$(cat "$TMP/pubfeat.txt")"
+req p_feat "MODE: measure\nMEASURE_DIR: $MD\nPUBLISH: claude_feat00305_nov25.txt"; check "KIND 없는 feat 이름 → 1" 1 "$(T p_feat)"
+check "p_feat 사유" yes "$(has 'feat 이름은 KIND: FEAT' "$TMP/out-p_feat.txt")"
 req p_doc "PUBLISH: claude_iss1_nov24.txt"; check "doc 모드 PUBLISH → 1" 1 "$(T p_doc)"
 
 echo "== discard =="
