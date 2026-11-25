@@ -192,6 +192,44 @@ check "exit 그대로" 3 "$( cd "$TMP/ex" && . "$LIB" && X_RC=3 regression_exec 
 check "끝나면 잠금 · 슬롯 없음" 0 "$(compgen -G "$REGRESSION_LOCK*" | grep -c .)"
 check "인자 1개면 사용법 2" 2 "$( . "$LIB"; regression_exec 'vendor/bin/phpunit --testsuite unit' 2>/dev/null; echo $?)"
 
+echo "== O. php 부하 게이트 — 직렬화된 회귀 · --list-tests 는 세지 않는다 · 상한 뒤 진행 =="
+export PHP_LOAD_GAP_SEC=0
+( sleep 60 & wait ) & HOLD=$!   # 회귀 잠금 소유자(서브셸) 흉내 — 그 자손(실제로는 bash -c → php)이 직렬화된 회귀
+HC=""; for i in $(seq 50); do for f in /proc/[0-9]*/ppid; do [ "$(cat "$f" 2>/dev/null)" = "$HOLD" ] && { HC=${f%/ppid}; HC=${HC#/proc/}; }; done; [ -n "$HC" ] && break; sleep 0.1; done
+HOLD_W=$(cat /proc/$HC/winpid)   # 소유자 자신이 아니라 자손의 winpid — msys_tree 경로를 탄다
+# 표본: 1차 · 2차를 파일로 번갈아 낸다(줄 = winpid CPU 명령줄)
+pl() { printf '%s\n' "$@" > "$TMP/pl.$((++PL_N))"; }
+fake_sample() { local i; i=$(( $(cat "$TMP/pl.i" 2>/dev/null || echo 0) + 1 )); echo "$i" > "$TMP/pl.i"; cat "$TMP/pl.$i"; }   # 표본은 $(…) 안에서 불려 횟수를 파일에 센다
+pl_n() { cat "$TMP/pl.i"; }
+busy() { echo 0 > "$TMP/pl.i"; ( . "$LIB"; php_load_sample() { fake_sample; }; php_busy ) 2>/dev/null; }
+PL_N=0; pl '11 100 php a' '12 100 php b' '13 100 php c'; pl '11 200 php a' '12 200 php b' '13 100 php c'
+check "CPU 늘어난 php 2개 → busy 2" 2 "$(busy)"
+PL_N=0; pl '11 100 php vendor/bin/phpunit --list-tests' '12 100 php b'; pl '11 200 php vendor/bin/phpunit --list-tests' '12 200 php b'
+check "--list-tests 는 세지 않는다" 1 "$(busy)"
+mkdir -p "$REGRESSION_LOCK"; echo "$HOLD" > "$REGRESSION_LOCK/pid"
+PL_N=0; pl "$HOLD_W 100 php phpunit" '12 100 php b'; pl "$HOLD_W 900 php phpunit" '12 200 php b'
+check "회귀 잠금 소유자 아래 php 는 세지 않는다" 1 "$(busy)"
+rm -f "$REGRESSION_LOCK/pid"; rmdir "$REGRESSION_LOCK"; mkdir -p "$REGRESSION_LOCK.unit-2"; echo "$HOLD" > "$REGRESSION_LOCK.unit-2/pid"
+check "단위 슬롯 소유자 아래 php 도 세지 않는다" 1 "$(PL_N=0; busy)"
+rm -f "$REGRESSION_LOCK.unit-2/pid"; rmdir "$REGRESSION_LOCK.unit-2"
+check "잠금이 풀리면 다시 센다" 2 "$(busy)"
+kill "$HC" "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null
+# php_load_wait — busy 가 내려가면 통과 · 상한을 넘기면 경고 후 진행(0)
+PL_N=0; pl '11 1 a' '12 1 b'; pl '11 2 a' '12 2 b'; pl '11 2 a' '12 2 b'; pl '11 2 a' '12 2 b'
+echo 0 > "$TMP/pl.i"; check "busy 가 내려가면 통과(표본 4번)" "0 4" "$( . "$LIB"; php_load_sample() { fake_sample; }; php_load_wait t 2>/dev/null; echo "$? $(pl_n)")"
+PL_N=0; pl '11 1 a' '12 1 b'; pl '11 2 a' '12 2 b'
+echo 0 > "$TMP/pl.i"; check "상한 0분 — 경고 남기고 진행" "0 1" "$( . "$LIB"; php_load_sample() { fake_sample; }; PHP_LOAD_MAX_MIN=0 php_load_wait t 2>"$TMP/plw.err"; echo "$? $(grep -c '상한' "$TMP/plw.err")")"
+check "조회 실패 — busy 0 · 경고" "0 1" "$( . "$LIB"; php_load_sample() { return 1; }; echo "$(php_busy 2>"$TMP/plf.err") $(grep -c '표본 실패' "$TMP/plf.err")")"
+check "php 없음(빈 표본) — busy 0 · 경고 없음" "0 0" "$( . "$LIB"; php_load_sample() { return 0; }; echo "$(php_busy 2>"$TMP/plf.err") $(grep -c '표본 실패' "$TMP/plf.err")")"
+# php_gate_exec — --list-tests 단독은 게이트 없이, 그 밖은 게이트 뒤 실행 · exit 그대로
+gate_probe() { ( . "$LIB"; php_load_wait() { echo gated >> "$TMP/gate.log"; }; php_gate_exec "$@" ) 2>/dev/null; }
+: > "$TMP/gate.log"; gate_probe 'true --list-tests'; check "--list-tests 단독은 게이트 없음" 0 "$(grep -c gated "$TMP/gate.log")"
+: > "$TMP/gate.log"; gate_probe 'true --list-tests; true'; check "--list-tests 에 ; 를 붙이면 게이트" 1 "$(grep -c gated "$TMP/gate.log")"
+: > "$TMP/gate.log"; check "그 밖 명령은 게이트 뒤 실행 · exit 그대로" "4 1" "$(gate_probe 'exit 4'; echo "$? $(grep -c gated "$TMP/gate.log")")"
+check "regression_exec 는 부하 게이트를 부르지 않는다" 0 "$(sed -n '/^regression_exec() {/,/^}/p' "$LIB" | grep -cE 'php_(load_wait|busy|gate_exec)')"
+check "인자 없으면 사용법 2" 2 "$( . "$LIB"; php_gate_exec 2>/dev/null; echo $?)"
+unset PHP_LOAD_GAP_SEC
+
 echo "== E. 기본 자리 · code-loop 배선 =="
 check "기본 자리 = code-loop 잠금" "$HOME/.claude/state/code-loop/.regression.lock" "$( unset REGRESSION_LOCK; . "$LIB"; echo "$REGRESSION_LOCK" )"
 check "code-loop 가 lib 를 source" 1 "$(grep -c '^\. .*lib/regression-lock\.sh" \\$' "$SUT")"

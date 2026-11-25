@@ -539,7 +539,7 @@ build_measure() {
 - 측정 폴더: $MD — chain.log · canonical diff · 수치 · reg.txt 를 여기 쓴다. chain.log 는 필수다.
 - 측정 트리: \`bash $MD/setup.sh\` 로 만든다(위치 $mt). 끝나면 status 가 깨끗한지 확인하고 그 worktree 하나만 \`git -C $REPO worktree remove $mt\` 로 지운다. 원복은 \`git apply -R\` · \`git checkout -- <경로>\` 만 쓴다.
 - 허용 명령: phpunit(--list-tests 수 · --filter · 스위트 1개씩) · phpstan · php-cs-fixer --dry-run · git apply --check/-R · md5sum · 측정 폴더 안 python 스크립트.
-- php 부하 게이트는 프로세스 수로 걸지 않는다(상주 php 가 10개 넘게 늘 있다). 20초 사이 CPU 시간이 늘어난 php 가 2개 이상이면 기다린다 — tasklist //V //FO CSV 를 20초 간격으로 두 번 떠 CPU 시간을 비교한다.
+- php 부하 게이트는 직접 구현하지 않고 lib 함수로만 건다: 회귀 잠금 밖의 무거운 명령(phpstan · --filter 등)은 \`. $LOCKLIB && php_gate_exec '<명령>'\` 로 돌린다(20초 사이 CPU 가 는 php 2개 이상이면 대기, 30분 상한 뒤 진행). \`--list-tests\` 수 대조와 regression_exec 로 감싼 회귀는 게이트를 거치지 않는다.
 - phpunit DB 계열은 tests DBGroup(샌드박스 127.0.0.1)만 쓴다. 무거운 스위트 · 정착 회귀는 잠금 래퍼로 한 호출 안에서 돌린다: \`. $LOCKLIB && regression_exec "think-oneshot 레인 $LANE" '<명령>'\` — 단위 전용(\`--testsuite unit\` 만 · tests/unit/ 경로만)이 증명되면 단위 슬롯(동시 2), 그 밖은 공용 회귀 잠금(regression_lock 저우선)을 잡고 돌린 뒤 놓는다. 명령은 따옴표 1겹 문자열 하나로 넘기고, 파이프 · ; 를 붙이면 DB 잠금으로 간다
 - 판정은 exit 코드로 한다. \`| tail\` · timeout 파이프로 exit 를 가리지 않는다.
 - 요청서 발행: $REQDIR 아래 ${PUBLISH:-'(PUBLISH 없음 — 발행하지 않는다)'} 만 쓴다. 요청서 안 경로는 레포 상대 경로만 쓴다. 근거 사본은 request/ref/ 에 새 이름으로 두고, 인용(「ref/<파일>」이든 「req<번호>…txt」 이름만이든)은 한 줄에 사본 1개와 그 md5 를 쓴다 — md5 는 1개, CRLF · LF 값을 함께 적을 때만 2개. 본문에 나온 사본 이름은 모두 request/ref/ 에 그 이름으로 있어야 한다. md5 없는 인용 · 없는 사본 · 이미 있는 사본 수정은 거부된다(백슬래시 경로도 인용으로 본다). 근거 사본에도 이메일 · 키 · 127.0.0.1 밖 호스트를 넣지 않는다.

@@ -201,3 +201,63 @@ regression_exec() { # $1 소유 설명 / $2 명령(문자열 1개)
     bash -c "$2" < /dev/null
   )
 }
+
+# ── php 부하 게이트 (measure 측정 — 회귀 잠금 · 단위 슬롯 밖의 무거운 명령 앞) ─────────────────
+# 프로세스 수로 걸지 않는다(상주 php 가 10개 넘게 늘 있다). 간격 사이 CPU 시간이 늘어난 php 가 PHP_LOAD_BUSY 이상이면 기다린다.
+# 회귀 잠금 · 단위 슬롯 소유자 아래의 php 는 이미 직렬화된 회귀라 세지 않는다 — 세면 code-loop 회귀만으로 busy 가
+# 늘 2 이상이라 측정이 끝없이 기다린다(1412 실측 busy 3 · 52분). `--list-tests` 수 대조도 가벼워 세지 않는다.
+# 상한(PHP_LOAD_MAX_MIN)을 넘기면 경고를 남기고 진행한다 — 부하 양보용 게이트가 run 상한을 먹지 않게.
+#   . lib/regression-lock.sh && php_gate_exec 'php vendor/bin/phpstan analyse ...'
+PHP_LOAD_BUSY="${PHP_LOAD_BUSY:-2}"
+PHP_LOAD_GAP_SEC="${PHP_LOAD_GAP_SEC:-20}"
+PHP_LOAD_MAX_MIN="${PHP_LOAD_MAX_MIN:-30}"
+declare -F msys_tree >/dev/null || . "$(dirname "${BASH_SOURCE[0]}")/claude-run.sh"
+
+# php.exe 표본 — 줄마다 "<winpid> <CPU 100ns> <명령줄>". php 가 없으면 빈 출력 · 0, 조회 실패면 1. 시험은 이 함수를 바꿔 끼운다
+php_load_sample() {
+  local o
+  o=$(powershell.exe -NoProfile -NonInteractive -Command "Get-CimInstance Win32_Process -Filter \"Name='php.exe'\" | ForEach-Object { '{0} {1} {2}' -f \$_.ProcessId, (\$_.KernelModeTime + \$_.UserModeTime), \$_.CommandLine }" 2>/dev/null) || return 1
+  printf '%s\n' "$o" | tr -d '\r' | grep . || true
+}
+
+# 회귀 잠금 · 단위 슬롯 소유자와 그 자손의 winpid
+php_load_serialized() {
+  local d p k
+  for d in "$REGRESSION_LOCK" "$REGRESSION_LOCK".unit-*; do
+    p=$(cat "$d/pid" 2>/dev/null || true); [ -n "$p" ] || continue
+    for k in $p $(msys_tree "$p"); do cat "/proc/$k/winpid" 2>/dev/null || true; done
+  done
+}
+
+# 간격 사이 CPU 가 는 php 수 — 직렬화된 회귀 · --list-tests 제외. 조회 실패면 경고 · 0, php 가 없으면 조용히 0
+php_busy() {
+  local a b ser
+  { a=$(php_load_sample) && sleep "$PHP_LOAD_GAP_SEC" && b=$(php_load_sample); } || { echo "!!! php 부하 표본 실패 — busy 0 으로 본다" >&2; echo 0; return 0; }
+  [ -n "$a" ] && [ -n "$b" ] || { echo 0; return 0; }
+  ser=" $(php_load_serialized | tr '\n' ' ') "
+  awk -v ser="$ser" 'NR == FNR { c[$1] = $2; next }
+    ($1 in c) && $2 + 0 > c[$1] + 0 && index(ser, " " $1 " ") == 0 && $0 !~ /--list-tests/ { n++ }
+    END { print n + 0 }' <(printf '%s\n' "$a") <(printf '%s\n' "$b")
+}
+
+php_load_wait() { # $1 = 설명(선택). busy < PHP_LOAD_BUSY 까지 기다린다. 늘 0
+  local t0 n; t0=$(date +%s)
+  while n=$(php_busy); [ "$n" -ge "$PHP_LOAD_BUSY" ]; do
+    if [ $(( $(date +%s) - t0 )) -ge $(( PHP_LOAD_MAX_MIN * 60 )) ]; then
+      echo "!!! php 부하 게이트 ${PHP_LOAD_MAX_MIN}분 상한 — busy $n 인 채 진행${1:+ ($1)}" >&2; return 0
+    fi
+    echo "--- php 부하 대기 busy=$n${1:+ ($1)}" >&2
+  done
+}
+
+# 부하 게이트를 지나 한 줄 실행 — `--list-tests` 단독(메타문자 없음)은 게이트 없이. exit 를 그대로 돌려준다.
+# 회귀는 regression_exec 로 돌린다(잠금 · 슬롯이 직렬화하므로 이 게이트를 다시 거치지 않는다)
+php_gate_exec() { # $1 = 명령(문자열 1개)
+  [ $# -eq 1 ] && [ -n "$1" ] || { echo "php_gate_exec: 사용법 — php_gate_exec '<명령>'" >&2; return 2; }
+  case "$1" in
+    *[\;\&\|\<\>\`\$\(\)]*|*$'\n'*) php_load_wait "$1" ;;
+    *--list-tests*) ;;
+    *) php_load_wait "$1" ;;
+  esac
+  bash -c "$1" < /dev/null
+}

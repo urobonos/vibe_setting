@@ -291,7 +291,8 @@ mreset() { rm -f "$RQ/claude_iss1_nov24.txt" "$RQ/claude_iss2_nov24.txt" "$RQ/re
 mreset; req m_ok "$MH"; check "측정 완료 → 0" 0 "$(T m_ok)"; check "측정 커밋" 1 "$(ahead)"
 check "요청서 발행" yes "$([ -f "$RQ/claude_iss1_nov24.txt" ] && echo yes)"
 check "프롬프트 — 백슬래시·탭 금지 · @ 는 가림 꼴만" yes "$(has '백슬래시 · 탭을 넣지 않고, @ 는' "$TMP/prompt.txt")"
-check "프롬프트 — 부하 게이트는 CPU 증가분" yes "$(has '20초 사이 CPU 시간이 늘어난 php 가 2개 이상' "$TMP/prompt.txt")"
+check "프롬프트 — 부하 게이트는 lib php_gate_exec 만" yes "$(has 'php_gate_exec .<명령>.*--list-tests. 수 대조와 regression_exec' "$TMP/prompt.txt")"
+check "프롬프트 — tasklist 손 구현 지시 없음" no "$(has 'tasklist' "$TMP/prompt.txt")"
 check "프롬프트 — DBGroup · 회귀 잠금" yes "$(has 'DBGroup.*regression_lock' "$TMP/prompt.txt")"
 check "프롬프트 — 잠금 래퍼 regression_exec · 단위 슬롯" yes "$(has 'regression_exec "think-oneshot 레인 .*단위 슬롯(동시 2)' "$TMP/prompt.txt")"
 bash "$SUT" discard --yes > /dev/null 2>&1
