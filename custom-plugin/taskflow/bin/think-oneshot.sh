@@ -200,6 +200,31 @@ pub_content() { # $1 = 파일
   [ -z "$h" ] || { echo "호스트 $h (127.0.0.1 밖)"; return; }
   grep -qiE 'amazonaws\.com|ncloud|ntruss' "$f" && { echo "외부 호스트(amazonaws · ncloud)"; return; }
 }
+# 요청서 변이 절의 red team 사전 점검 표식(THINK 합의) — 문제 없으면 빈 출력, 있으면 사유 1구.
+#   변이 절 = `변이 —` 머리 줄 다음부터 `red team(adv)` 머리 줄 전까지. 그 안 어디든 표식 줄 하나와
+#   바로 아래 들여쓴 항목 줄(`  - <대상> → <우회 꼴> · …`) 1개 이상. 절 안의 다른 줄(MUTATIONS · 변이 뜻 …)은 상관없다.
+#   `red team(adv)` 머리 줄이 없으면 절 끝을 모르므로 변이 절 없음(fail-closed). 첫 항목보다 깊게 들여쓴 하위 글머리는 항목이 아니다
+REDTEAM_MARK='red team 사전 점검:'
+redteam_problem() { # $1 = 요청서
+  awk -v mark="$REDTEAM_MARK" '
+    { sub(/\r$/, "") }
+    !sec { if ($0 ~ /^[ \t#]*변이 —/) sec = 1; next }
+    /^[ \t#]*red team\(adv\)/ { end = 1; exit }
+    st == 1 {
+      if ($0 !~ /^[ \t]+- /) { st = 2; next }
+      d = match($0, /[^ \t]/); if (!lvl) lvl = d; else if (d > lvl) next
+      n++; s = $0; sub(/^[ \t]+- [ \t]*/, "", s)
+      i = index(s, "→"); w = length("→"); if (i == 0) { i = index(s, "->"); w = 2 }
+      l = substr(s, 1, i - 1); r = substr(s, i + w); gsub(/[ \t]/, "", l); gsub(/[ \t]/, "", r)
+      if (!bad && (i == 0 || l == "" || r == "")) bad = n
+      next
+    }
+    st == 0 { x = $0; sub(/^[ \t]*(- )?/, "", x); if (index(x, mark) == 1) st = 1 }
+    END {
+      if (!sec || !end) print "변이 절 없음"; else if (!st) print "표식 줄 없음"; else if (!n) print "항목 0"
+      else if (bad) print "항목 꼴 불일치(" bad "번째 항목)"
+    }' "$1" 2>/dev/null || echo "요청서를 못 읽었다"
+}
 ref_paths() { grep -oiE '(^|[^A-Za-z0-9_])ref/[A-Za-z0-9._/-]+' | sed -E 's#^[^A-Za-z0-9_]?[Rr][Ee][Ff]/#ref/#' | sort -u; }   # stdin 의 ref/ 경로(대소문자 무시)
 # stdin 의 사본 이름 토큰(req<번호>…txt) → ref/<이름>. ref/ 접두 없이 써도 사본은 request/ref/ 에 그 이름으로 있어야 한다
 # (경로의 일부로 붙은 것은 ref_paths 가 본다)
@@ -518,6 +543,7 @@ build_measure() {
 - phpunit DB 계열은 tests DBGroup(샌드박스 127.0.0.1)만 쓴다. 무거운 스위트 · 정착 회귀는 공용 회귀 잠금을 잡은 같은 셸에서 돌린다: \`bash -c '. $LOCKLIB; regression_lock "think-oneshot 레인 $LANE"; trap regression_unlock EXIT; <명령>'\`
 - 판정은 exit 코드로 한다. \`| tail\` · timeout 파이프로 exit 를 가리지 않는다.
 - 요청서 발행: $REQDIR 아래 ${PUBLISH:-'(PUBLISH 없음 — 발행하지 않는다)'} 만 쓴다. 요청서 안 경로는 레포 상대 경로만 쓴다. 근거 사본은 request/ref/ 에 새 이름으로 두고, 인용(「ref/<파일>」이든 「req<번호>…txt」 이름만이든)은 한 줄에 사본 1개와 그 md5 를 쓴다 — md5 는 1개, CRLF · LF 값을 함께 적을 때만 2개. 본문에 나온 사본 이름은 모두 request/ref/ 에 그 이름으로 있어야 한다. md5 없는 인용 · 없는 사본 · 이미 있는 사본 수정은 거부된다(백슬래시 경로도 인용으로 본다). 근거 사본에도 이메일 · 키 · 127.0.0.1 밖 호스트를 넣지 않는다.
+- 요청서 변이 절(\`변이 —\` 머리 줄 ~ \`red team(adv)\` 머리 줄 전) 안에 \`$REDTEAM_MARK\` 줄을 두고, 바로 아래 들여쓴 항목 \`  - <대상> → <우회 꼴> · …\` 을 1개 이상 쓴다 — 대상마다 정본 시험이 못 잡는 우회 꼴을 적는다. 없으면 발행 게이트가 반환한다(커밋 없음).
 - 금지: git clean · rm -rf · push · reset · develop 직접 쓰기 · 메인 트리 소스 쓰기 · .env 읽기·복사·출력 · find · kill · DB 쓰기 · live/prd/NCP/hermes 접속.
 - 문서 본문에 새로 쓰는 줄에는 백슬래시 · 탭을 넣지 않고, @ 는 위 PII 가림 꼴에만 쓴다(ISS-LIST 생성기 · PII 가드 오탐 방지). iss-domain-map.tsv 의 탭 구분자는 예외다.
 EOF
@@ -532,6 +558,16 @@ restore() { # $1 run / $2 기준 — 신호 무시: 부르는 쪽은 모두 곧 
   g checkout -q -f "$BR" 2>/dev/null
   g reset -q --hard "$2"; g clean -fdq
   rm -f "$LST/gated.sha"
+}
+
+# 거부 대신 반환 — 커밋하지 않고 STATE returned + 사유. THINK 가 요청서를 고쳐 다시 낸다(발행분은 EXIT 에서 회수)
+give_back() { # $1 run / $2 기준 / $3 사유
+  trap '' TERM INT HUP
+  restore "$1" "$2"
+  mark "$1" "returned: $3"
+  echo "--- 반환 — 커밋하지 않았다: $3"
+  echo "    변경분: $1/rejected.patch"
+  exit 3
 }
 
 reject() { # $1 run / $2 기준 / $3 사유 — 신호 무시: 끊기면 on_sig 가 복구를 다시 해 패치 · 사유를 잃는다(종료 뒤 회수는 EXIT)
@@ -659,6 +695,9 @@ cmd_run() {
     k=$(sed -n '/^## 측정값/,/^## [^측]/p' "$run/RESULT.md" | sha_class | sed -n 's/^anc //p' | head -1)
     [ -n "$k" ] || { info; reject "$run" "$base" "측정값에 develop 조상인 setup SHA 없음"; }
     for p in $PUBLISH; do [ -f "$REQDIR/$p" ] || { info; reject "$run" "$base" "PUBLISH 요청서가 없다: $p"; }; done
+    for p in $PUBLISH; do
+      q=$(redteam_problem "$REQDIR/$p"); [ -z "$q" ] || { info; give_back "$run" "$base" "red team 사전 점검 — $q ($p)"; }
+    done
   fi
 
   g add -A

@@ -60,7 +60,8 @@ echo "fake claude act=$FAKE_ACT cwd=$PWD"
 echo '{"type":"result","total_cost_usd":0.125}'
 res() { printf '## 판정: %s\nCOMMIT: %s\n## 변경 파일\n- x\n%s## 결정 거리\n- 없음\n## HUB 회신\nok\n' "$1" "$2" "${3:-}" > "$run/RESULT.md"; }
 rec() { printf '상태: 진행 · %s\r\n' "$1" >> docs/wbs/issue/pending/2026-11-01-ISS-1-a.md; }
-pub() { printf '%s\n' "$1" > "$RQ/${FAKE_PUB:-claude_iss1_nov24.txt}"; }
+RT_OK=$'변이 — MUTATIONS: 1\n- 변이 뜻: x\nred team 사전 점검:\n  - app/x.php → 상수 반환 · 분기 생략\nred team(adv) — UPHELD'
+pub() { { printf '%s\n' "$1"; printf '%s\n' "${FAKE_RT-$RT_OK}"; } > "$RQ/${FAKE_PUB:-claude_iss1_nov24.txt}"; }
 MV=$(printf '## 측정값\n- setup develop SHA: %s\n_' "$ANC_SHA"); MV="${MV%_}"
 case "$FAKE_ACT" in
   record|r_*) rec 기록; res 완료 "docs(wbs): ISS-1 결정 기록" ;;
@@ -115,10 +116,10 @@ case "$FAKE_ACT" in
   m_sleep)  rec 측정; pub "담당 abc@example.com"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
   m_sleepok) pub "정상 본문"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
   m_sleepfix) printf 'c\n' > "$RQ/ref/req1-a.txt"; pub "근거 ref/req1-a.txt md5 x"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
-  m_ns)     rec 측정; echo chain > "$MD/chain.log"; printf '%s\n' "근거 ref/req1-a.txt md5 $REF_MD5" 'Api\\Member\\X 확인' >> "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_ns)     rec 측정; echo chain > "$MD/chain.log"; printf '%s\n' "근거 ref/req1-a.txt md5 $REF_MD5" 'Api\\Member\\X 확인' "$RT_OK" >> "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_case)   rec 측정; echo chain > "$MD/chain.log"; pub "근거 REF/req9-none.txt md5 $REF_MD5"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_noeol)  rec 측정; echo chain > "$MD/chain.log"; printf '본문\n근거 ref/req1-a.txt' > "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
-  m_nscr)   rec 측정; echo chain > "$MD/chain.log"; printf '%s\r\n' "근거 ref/req1-a.txt md5 $REF_MD5" >> "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_nscr)   rec 측정; echo chain > "$MD/chain.log"; printf '%s\r\n' "근거 ref/req1-a.txt md5 $REF_MD5" "변이 — MUTATIONS: 1" "red team 사전 점검:" "  - app/x.php → 상수 반환" "red team(adv) — UPHELD" >> "$RQ/claude_iss1_nov24.txt"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_slowgate) rec 측정; echo chain > "$MD/chain.log"; printf 'x zz@example.com\n' > "$RQ/ref/new.txt"
             pub "근거 ref/new.txt md5 $(md5sum "$RQ/ref/new.txt" | cut -c1-32)"; : > "$FAKE_SLOW_MARK"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_bs)     rec 측정; echo chain > "$MD/chain.log"; pub 'C:\\x\\request\\ref\\req9-none.txt'; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
@@ -296,6 +297,32 @@ bash "$SUT" discard --yes > /dev/null 2>&1
 FP=claude_feat00305_nov25.txt; mreset; rm -f "$RQ/$FP"; req m_ok "KIND: FEAT\nMODE: measure\nMEASURE_DIR: $MD\nPUBLISH: $FP"
 check "FEAT measure · feat 이름 발행 → 0" 0 "$(FAKE_PUB=$FP T m_ok)"; check "feat 요청서 발행 · 커밋" "yes 1" "$([ -f "$RQ/$FP" ] && echo yes) $(ahead)"
 bash "$SUT" discard --yes > /dev/null 2>&1; rm -f "$RQ/$FP"
+echo "== red team 사전 점검 게이트 =="
+eval "$(grep -m1 '^REDTEAM_MARK=' "$SUT")"; eval "$(sed -n '/^redteam_problem() {/,/^}/p' "$SUT")"
+rt() { printf '%b' "$1" > "$TMP/rt.txt"; redteam_problem "$TMP/rt.txt"; }
+check "판정 — 정상(표식이 MUTATIONS 줄 사이)" '' "$(rt '변이 — x\r\nMUTATIONS: 2\r\nred team 사전 점검:\r\n  - a.php → 상수 · 빈 배열\r\n  - b.php -> 분기 생략\r\n- 변이 뜻: y\r\nred team(adv) — z\r\n')"
+check "판정 — 글머리 표식 · 머리 #" '' "$(rt '## 변이 — x\n- red team 사전 점검:\n  - a.php → b\n## red team(adv) — y\n')"
+check "판정 — 하위 글머리는 항목 아님" '' "$(rt '변이 — x\nred team 사전 점검:\n  - a → b\n    - 설명\n  - c -> d\nred team(adv)\n')"
+check "판정 — adv 머리 줄 없음(절 끝 모름)" '변이 절 없음' "$(rt '변이 — x\nred team 사전 점검:\n  - a → b\n')"
+check "판정 — adv 머리 꼴 다름(**…**)" '변이 절 없음' "$(rt '변이 — x\n**red team(adv)**\nred team 사전 점검:\n  - a → b\n')"
+check "판정 — 변이 절 없음" '변이 절 없음' "$(rt 'red team 사전 점검:\n  - a → b\n')"
+check "판정 — 표식이 절 밖(adv 뒤)" '표식 줄 없음' "$(rt '변이 — x\nred team(adv) — y\nred team 사전 점검:\n  - a → b\n')"
+check "판정 — 표식 줄 없음" '표식 줄 없음' "$(rt '변이 — x\nMUTATIONS: 1\nred team(adv)\n')"
+check "판정 — 항목 0(들여쓰기 없음)" '항목 0' "$(rt '변이 — x\nred team 사전 점검:\n- a → b\nred team(adv)\n')"
+check "판정 — 항목 0(빈 줄)" '항목 0' "$(rt '변이 — x\nred team 사전 점검:\n\n  - a → b\nred team(adv)\n')"
+check "판정 — 화살표 없음" '항목 꼴 불일치(2번째 항목)' "$(rt '변이 — x\nred team 사전 점검:\n  - a → b\n  - c 우회\nred team(adv)\n')"
+check "판정 — 대상 빈칸" '항목 꼴 불일치(1번째 항목)' "$(rt '변이 — x\nred team 사전 점검:\n  -  → b\nred team(adv)\n')"
+check "판정 — 우회 꼴 빈칸" '항목 꼴 불일치(1번째 항목)' "$(rt '변이 — x\nred team 사전 점검:\n  - a ->  \nred team(adv)\n')"
+check "판정 — 파일 없음" '요청서를 못 읽었다' "$(redteam_problem "$TMP/none-rt.txt")"
+declare -A rtw=([none]='변이 절 없음' [nomark]='표식 줄 없음' [zero]='항목 0' [badform]='항목 꼴 불일치(1번째 항목)')
+declare -A rtv=([none]='' [nomark]=$'변이 — x\nMUTATIONS: 1\nred team(adv)' [zero]=$'변이 — x\nred team 사전 점검:\nred team(adv)' [badform]=$'변이 — x\nred team 사전 점검:\n  - a 만\nred team(adv)')
+for k in none nomark zero badform; do
+  mreset; req m_ok "$MH"; check "게이트 $k → 3 (반환)" 3 "$(FAKE_RT="${rtv[$k]}" T m_ok)"
+  check "게이트 $k STATE · 사유" "returned: red team 사전 점검 — ${rtw[$k]} (claude_iss1_nov24.txt)" "$(cat "$(lastrun)/STATE")"
+  check "게이트 $k 커밋 없음 · 발행분 회수" "0 yes" "$(ahead) $([ -f "$(lastrun)/withdrawn/claude_iss1_nov24.txt" ] && [ ! -e "$RQ/claude_iss1_nov24.txt" ] && echo yes)"
+done
+check "프롬프트 — red team 사전 점검 표식" yes "$(has 'red team 사전 점검:. 줄을 두고' "$TMP/prompt.txt")"
+bash "$SUT" discard --yes > /dev/null 2>&1; mreset
 declare -A mwhy=([m_nosha]="setup SHA 없음" [m_nochain]="chain.log 없음" [m_pii]="이메일" [m_noref]="근거 사본 없음" \
   [m_badmd5]="md5 불일치" [m_host]="호스트 10.1.2.3")
 for a in m_nosha m_nochain m_pii m_noref m_badmd5 m_host; do
