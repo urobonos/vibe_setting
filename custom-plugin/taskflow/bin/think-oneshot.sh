@@ -82,7 +82,7 @@ PUB_RE='^claude_iss[0-9]+(s[1-9][0-9]*)?_[a-z]{3}[0-9]{2}\.txt$'   # s<N> = 같�
 PUB_FEAT_RE='^claude_feat[0-9]+(s[1-9][0-9]*)?_[a-z]{3}[0-9]{2}\.txt$'   # KIND: FEAT 에서만 (ISS 이름도 그대로 받는다)
 
 PY=$(command -v python 2>/dev/null || command -v python3 2>/dev/null || true)
-LANE="" LWT="" BR="" LST="" LOCKED="" GM="" run="" OWN="" PUB_ARMED="" PUB_KEEP="" PUB_BEFORE="" PUB_GATED="" PUB_TOLD="" PUB_STORED="" PUB_CHANGED="" CPID=""
+LANE="" LWT="" BR="" LST="" LOCKED="" GM="" run="" OWN="" PUB_ARMED="" PUB_KEEP="" PUB_BEFORE="" PUB_GATED="" PUB_TOLD="" PUB_STORED="" PUB_CHANGED="" CPID="" RUN_ID=""
 
 # ── 레인 ─────────────────────────────────────────────────────────────────
 lane_br() { if [ "$1" = 1 ]; then echo wip/think-oneshot; else echo "wip/think-oneshot-$1"; fi; }
@@ -115,7 +115,28 @@ export -n REGRESSION_LOCK REGRESSION_LOCK_POLL_SEC
 . "$LOCKLIB" || { echo "!!! 잠금 lib 없음: $LOCKLIB" >&2; exit 1; }
 gm_lock() { regression_lock "think-oneshot 전역"; GM=1; }
 gm_unlock() { [ -n "$GM" ] || return 0; regression_unlock; GM=""; }
-trap 'trap "" TERM INT HUP; pub_withdraw; unlock; gm_unlock' EXIT   # 회수 도중 신호로 회수 · 잠금 해제가 끊기지 않게
+trap 'trap "" TERM INT HUP; run_reap; pub_withdraw; unlock; gm_unlock' EXIT   # 회수 도중 신호로 회수 · 잠금 해제가 끊기지 않게
+# run 이 띄우고 남긴 프로세스 회수 — 모델이 백그라운드로 띄운 측정 사슬은 claude 가 끝나도 남아 게이트 대기 · 자원을 쥔다
+# (1412 run 1 실측: 사슬 bash 가 고아로 남고 PGID 는 네이티브 claude 경계에서 끊긴다). 그래서 모델 환경에 run 꼬리표
+# THINK_ONESHOT_RUN_ID(run 폴더명 + 셸 PID)를 넣고, 그 꼬리표와 정확히 같은 프로세스만 끝낸다 — 다른 run 은 값이 다르고
+# 다른 세션은 꼬리표가 없어 건드리지 않는다. 회수 시점은 모델이 끝난 직후(게이트 · 커밋 전 — 사슬이 검사 뒤에 쓰지 못하게)와
+# EXIT(신호 경로 · 그 사이 새로 뜬 것). 트리 종료(taskkill //T)는 쓰지 않는다 — Windows 부모 PID 는 재사용돼 남의 프로세스가
+# 자식으로 잡힐 수 있다. MSYS 가 보는 run 의 프로세스는 모두 꼬리표를 물려받으므로 하나씩 끝낸다(자기 winpid 만 //F).
+# 공용 데몬(fsmonitor · gpg/ssh-agent)은 꼬리표를 물려받아도 run 의 것이 아니라 남긴다
+REAP_KEEP_RE='fsmonitor--daemon|gpg-agent|ssh-agent'
+run_reap() {
+  [ -n "$RUN_ID" ] || return 0
+  local p w n=0 i
+  for i in 1 2; do   # 회수 도중 부모가 막 띄운 자식까지
+    for p in $(grep -lzxF "THINK_ONESHOT_RUN_ID=$RUN_ID" /proc/[0-9]*/environ 2>/dev/null | sed 's#^/proc/##; s#/environ$##'); do
+      [ "$p" = "$$" ] || [ "$p" = "$BASHPID" ] || ! kill -0 "$p" 2>/dev/null && continue
+      tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qE "$REAP_KEEP_RE" && continue
+      w=$(cat "/proc/$p/winpid" 2>/dev/null)
+      kill -KILL "$p" 2>/dev/null; [ -n "$w" ] && taskkill //F //PID "$w" > /dev/null 2>&1; n=$((n + 1))
+    done
+  done
+  [ "$n" = 0 ] || echo "--- 남은 프로세스 회수: run 꼬리표 $RUN_ID · ${n}개"
+}
 # 바깥 신호(호출 쪽 시간 초과 · Ctrl-C)로 끝날 때 — 모델 트리를 먼저 끝내야 회수 뒤에 다시 쓰지 않는다.
 # CPID(서브셸)의 자식 = claude_with_timeout 의 timeout. 거기에 TERM 을 주면 lib 의 트리 회수를 그대로 탄다
 # timeout 을 띄우기 전이면 자식이 없다 — 그때는 서브셸 자체를 끝낸다(아직 모델이 없다).
@@ -663,7 +684,7 @@ cmd_run() {
 
   slug=$(basename "${REQ%.*}" | tr -cd 'A-Za-z0-9_-' | cut -c1-40)
   run="$STATE/$(date '+%Y%m%d-%H%M%S')-L$LANE-${slug:-req}"
-  mkdir -p "$run"; cp "$REQ" "$run/request.md"; echo "$run" > "$LST/last-run"
+  mkdir -p "$run"; cp "$REQ" "$run/request.md"; echo "$run" > "$LST/last-run"; RUN_ID="${run##*/}-$$"
   base=$(g rev-parse HEAD); echo "$base" > "$run/base.sha"; dev0=$(git -C "$REPO" rev-parse "$BASE")
   build_prompt "$run" > "$run/prompt.md"
   mark "$run" "running (레인 $LANE)"
@@ -678,11 +699,12 @@ cmd_run() {
   fi
   echo "--- $(date '+%T') 레인 $LANE run=$run mode=$MODE model=$MODEL effort=$EFFORT 상한=${TIMEOUT_MIN}분${RESV:+ 예약=$RESV}"
 
-  ( cd "$LWT" && CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_RUN_CTL="$run/claude" claude_with_timeout "$TIMEOUT_MIN" "$run/claude.log" \
+  ( cd "$LWT" && THINK_ONESHOT_RUN_ID="$RUN_ID" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_RUN_CTL="$run/claude" claude_with_timeout "$TIMEOUT_MIN" "$run/claude.log" \
       -p --model "$MODEL" --effort "$EFFORT" --strict-mcp-config --disable-slash-commands \
       --permission-mode "$PERM" --output-format json "${adds[@]}" \
       --allowed-tools Read,Glob,Grep,Edit,Write,Bash < "$run/prompt.md" ) &
   CPID=$!; wait "$CPID"; rc=$?; CPID=""   # 백그라운드 + wait — 앞(foreground)이면 신호 트랩이 모델이 끝날 때까지 밀린다
+  run_reap   # 모델이 남긴 사슬을 게이트 · 커밋 전에 끝낸다 — 검사를 지난 뒤 요청서 · 레인을 다시 쓰지 못하게
   # 메인 트리 develop · 작업 트리 변화는 다른 세션의 정상 작업과 구분할 수 없다 — 거부하지 않고 경고로 남긴다
   dev1=$(git -C "$REPO" rev-parse "$BASE")
   [ "$dev1" = "$dev0" ] || echo "!!! 경고: 실행 중 $BASE 가 움직였다 (${dev0:0:10} → ${dev1:0:10}) — 다른 세션 커밋인지 확인 필요" | tee -a "$run/WARN.md"

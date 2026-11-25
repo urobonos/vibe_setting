@@ -113,6 +113,13 @@ case "$FAKE_ACT" in
             pub "근거 ref/req1-a.txt md5 0123456789abcdef0123456789abcdef $REF_MD5 fedcba9876543210fedcba9876543210"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
   m_reffix) rec 측정; echo chain > "$MD/chain.log"; printf 'b\n' > "$RQ/ref/req1-a.txt"
             pub "근거 ref/req1-a.txt md5 $(md5sum "$RQ/ref/req1-a.txt" | cut -c1-32)"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV" ;;
+  m_orphan) # 모델이 백그라운드로 띄우고 떠난 측정 사슬 흉내 — 중간 셸이 곧 끝나 MSYS 부모가 끊긴다(실제: 네이티브 claude 경계).
+            # 그래서 트리 회수로는 못 찾고 꼬리표로만 찾는다
+            ( nohup sleep 120 > /dev/null 2>&1 & echo $! > "$FAKE_ORPHAN_PID" )
+            ( THINK_ONESHOT_RUN_ID="${THINK_ONESHOT_RUN_ID:-}x" nohup sleep 120 > /dev/null 2>&1 & echo $! > "$FAKE_ORPHAN_PID.sib" )   # 꼬리표가 앞부분만 같은 남
+            ( nohup bash -c 'exec -a ssh-agent sleep 120' > /dev/null 2>&1 & echo $! > "$FAKE_ORPHAN_PID.keep" )   # 꼬리표를 물려받은 공용 데몬
+            rec 측정; echo chain > "$MD/chain.log"; pub "근거 ref/req1-a.txt md5 $REF_MD5"; res 완료 "docs(wbs): ISS-1 측정 기록" "$MV"
+            [ -n "${FAKE_ORPHAN_HANG:-}" ] && { sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait; } ;;
   m_sleep)  rec 측정; pub "담당 abc@example.com"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
   m_sleepok) pub "정상 본문"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
   m_sleepfix) printf 'c\n' > "$RQ/ref/req1-a.txt"; pub "근거 ref/req1-a.txt md5 x"; sleep 30 & echo $! > "$FAKE_SLEEP_PID"; wait ;;
@@ -342,6 +349,34 @@ for k in none nomark zero badform; do
 done
 check "프롬프트 — red team 사전 점검 표식" yes "$(has 'red team 사전 점검:. 줄을 두고' "$TMP/prompt.txt")"
 bash "$SUT" discard --yes > /dev/null 2>&1; mreset
+echo "== run 이 띄운 잔존 프로세스 회수 — 끝나는 모든 경로 · 다른 run · 꼬리표 없는 것은 그대로 =="
+alive() { case "$1" in ""|none) echo none ;; *) kill -0 "$1" 2>/dev/null && echo alive || echo gone ;; esac; }   # pid 를 못 받았으면 gone 이 아니라 none
+THINK_ONESHOT_RUN_ID=20990101-000000-L9-other nohup sleep 300 > /dev/null 2>&1 & OTHER=$!   # 다른 run 의 사슬
+nohup sleep 300 > /dev/null 2>&1 & PLAIN=$!                                                  # 꼬리표 없는 프로세스(다른 세션)
+op() { local o; o=$(cat "$TMP/orphan.pid$1" 2>/dev/null); echo "${o:-none}"; }
+side() { echo "$(alive "$(op .sib)") $(alive "$(op .keep)")"; kill "$(op .sib)" "$(op .keep)" 2>/dev/null; }   # 앞부분만 같은 꼬리표 · 공용 데몬은 살아 있어야
+oreset() { mreset; rm -f "$TMP/orphan.pid" "$TMP/orphan.pid.sib" "$TMP/orphan.pid.keep"; }
+oreset; req m_orphan "$MH"; check "커밋 경로 → 0" 0 "$(FAKE_ORPHAN_PID="$TMP/orphan.pid" T m_orphan)"
+o=$(op); check "커밋 경로 — 남은 사슬 회수" gone "$(alive "$o")"; kill "$o" 2>/dev/null
+check "커밋 경로 — 앞부분만 같은 꼬리표 · 공용 데몬은 그대로" "alive alive" "$(side)"
+# 회수는 게이트 · 커밋보다 먼저 — 사슬이 검사를 지난 뒤 요청서 · 레인을 다시 쓰지 못하게(시간 경합 없이 출력 순서로 본다)
+check "회수가 커밋보다 먼저" yes "$(awk '/남은 프로세스 회수/ && !r { r = NR } /^=== 커밋/ && !c { c = NR } END { print (r && c && r < c) ? "yes" : "no" }' "$TMP/out-m_orphan.txt")"
+check "회수 알림" yes "$(has '남은 프로세스 회수' "$TMP/out-m_orphan.txt")"
+bash "$SUT" discard --yes > /dev/null 2>&1
+oreset; check "반환 경로 → 3" 3 "$(FAKE_RT='' FAKE_ORPHAN_PID="$TMP/orphan.pid" T m_orphan)"
+o=$(op); check "반환 경로 — 남은 사슬 회수" gone "$(alive "$o")"; kill "$o" 2>/dev/null; check "반환 경로 — 남 · 데몬 그대로" "alive alive" "$(side)"
+oreset; check "거부 경로 → 4" 4 "$(FAKE_PII_RC=1 FAKE_ORPHAN_PID="$TMP/orphan.pid" T m_orphan)"
+o=$(op); check "거부 경로 — 남은 사슬 회수" gone "$(alive "$o")"; kill "$o" 2>/dev/null; check "거부 경로 — 남 · 데몬 그대로" "alive alive" "$(side)"
+oreset; rm -f "$TMP/sleep.pid"; req m_orphan "$MH"
+FAKE_ACT=m_orphan FAKE_ORPHAN_HANG=1 FAKE_ORPHAN_PID="$TMP/orphan.pid" FAKE_SLEEP_PID="$TMP/sleep.pid" bash "$SUT" run "$TMP/req-m_orphan.md" > "$TMP/out-m_orphan_sig.txt" 2>&1 & sp=$!
+for i in $(seq 100); do [ -s "$TMP/sleep.pid" ] && break; sleep 0.2; done
+kill -TERM "$sp"; wait "$sp"; check "신호 경로 → 143" 143 $?
+o=$(op); check "신호 경로 — 남은 사슬 회수" gone "$(alive "$o")"; kill "$o" 2>/dev/null; check "신호 경로 — 남 · 데몬 그대로" "alive alive" "$(side)"
+check "다른 run · 꼬리표 없는 프로세스는 그대로" "alive alive" "$(alive "$OTHER") $(alive "$PLAIN")"
+kill "$OTHER" "$PLAIN" 2>/dev/null
+check "모델 환경에 run 꼬리표" 1 "$(grep -c 'THINK_ONESHOT_RUN_ID="$RUN_ID"' "$SUT")"
+check "회수는 트리 종료(//T)를 쓰지 않는다" 0 "$(sed -n '/^run_reap() {/,/^}/p' "$SUT" | grep -c 'kill_tree\|//T')"
+oreset
 declare -A mwhy=([m_nosha]="setup SHA 없음" [m_nochain]="chain.log 없음" [m_pii]="이메일" [m_noref]="근거 사본 없음" \
   [m_badmd5]="md5 불일치" [m_host]="호스트 10.1.2.3")
 for a in m_nosha m_nochain m_pii m_noref m_badmd5 m_host; do
@@ -423,7 +458,7 @@ check "보관 실패 — WARN 버림 1 · 남음 2" "1 2" "$(grep -c '버렸다'
   PUB_BEFORE=$(snap_req); PUBLISH=claude_x.txt; PUB_ARMED=1; PUB_KEEP=""; PUB_TOLD=""; PUB_GATED=""
   printf 'x@example.com\n' > "$REQDIR/claude_x.txt"; pub_withdraw ) > "$TMP/wq.txt" 2>&1
 check "회수에서도 비밀값 판은 격리 · 빈 폴더는 안 알림" "yes 0 1" "$([ -f "$TMP/wq/run/quarantine/claude_x.txt" ] && echo yes) $(grep -c '회수했다' "$TMP/wq.txt") $(grep -c '격리분' "$TMP/wq.txt")"
-check "EXIT 회수는 신호 무시" 1 "$(grep -c "^trap 'trap \"\" TERM INT HUP; pub_withdraw" "$SUT")"
+check "EXIT 회수는 신호 무시" 1 "$(grep -c "^trap 'trap \"\" TERM INT HUP; run_reap; pub_withdraw" "$SUT")"
 check "게이트 검사 도중 신호 — 비밀값 든 기존 사본 격리" yes "$([ -f "$TMP/gs/run/quarantine/ref/req1-a.txt" ] && [ ! -e "$TMP/gs/rq/ref/req1-a.txt" ] && echo yes)"
 mreset; req m_case "$MH"; check "대소문자 다른 인용(REF/) → 없는 사본 4" 4 "$(T m_case)"; check "m_case 사유" yes "$(has '근거 사본 없음: ref/req9-none.txt' "$TMP/out-m_case.txt")"
 mreset; req m_noeol "$MH"; check "끝 개행 없는 md5 없는 인용 → 4" 4 "$(T m_noeol)"
