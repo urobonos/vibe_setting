@@ -308,6 +308,8 @@ def body(a, ctx):
     hits = server_lint.lint_files(scripts)
     if hits:
         die(11, "### FORBIDDEN (읽기 조회에서 금지 — 인계 묶음 03 §6.1)\n  " + "\n  ".join(hits))
+    if sc.unattended():
+        die(12, "### APPROVAL UNATTENDED (사람이 없는 세션(claude -p·SDK) — 이 세션에서 받은 승인이 아니다. 사용자 대화 세션에서 실행)")
     if not a.approval.strip():
         die(12, "### APPROVAL MISSING (--approval 에 사용자 승인 발화를 그대로)")
     said, why = sc.approval_check(a.state_dir, a.approval, max(os.path.getmtime(p) for p, _ in scripts))

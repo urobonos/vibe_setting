@@ -140,11 +140,7 @@ def read_locks(state):
     path = _p(state, "auth-lock")
     if not os.path.exists(path):
         return []
-    try:
-        rows = _read_lines(path)
-    except OSError:
-        rows = []
-    return rows or [["?", "?", "?"]]
+    return _read_lines(path) or [["?", "?", "?"]]
 
 
 def add_lock(state, name, kind):
@@ -284,6 +280,14 @@ def clear_retry(state, name=None):
 
 # ── 사용자 발화 기록(승인 문구 대조) ──────────────────────────────
 
+def unattended():
+    """사람이 없는 세션(claude -p·SDK) — 그 프롬프트는 다른 Claude 가 쓴 글이고, 그 세션에는 물어볼 사용자가 없다
+    (실측: ATTENDED=0 · ENTRYPOINT=sdk-cli, 대화형은 1 · cli). 값이 없는 옛 판은 사람 있음으로 본다.
+    hook(발화 기록·해제 안 함)과 접속층(승인 대조 안 함, 12)이 같은 정의를 쓴다."""
+    return (os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0"
+            or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"))
+
+
 def _norm_text(s):
     return re.sub(r"\s+", " ", s).strip()
 
@@ -337,8 +341,10 @@ _YES_RE = re.compile(r"(?:예|네|넵|ㅇㅇ|ㅇㅋ|ok|okay|yes|승인|진행|�
                      r"(?:요|해|해요|해줘|해주세요|하세요|하십시오|합니다|하겠습니다|합시다|하자|함|됨|ㄱ)?")
 _INTERJ = {"예", "네", "넵", "ㅇㅇ", "ㅇㅋ", "ok", "okay", "yes"}  # 대답 머리에 오는 말
 _TAIL_FILLER = {"주세요", "주십시오", "줘", "요", "바랍니다", "부탁해요", "부탁합니다", "부탁드립니다", "please"}
-_NEG_RE = re.compile(r"않|아니|아뇨|말고|하지\s*마|중단|중지|보류|멈춰|기다려|잠깐|"
-                     r"(?:^|\s)(?:안|못)(?=\s|$|해|돼|됨|함|할)|\b(?:no|nope|not|stop|wait|don'?t)\b")
+_NEG_RE = re.compile(r"않|아니|아뇨|말고|말아|하지\s*마|중단|중지|보류|멈춰|기다려|잠깐|취소|그만|"
+                     r"(?:^|\s)(?:안|못)(?=\s|$|해|돼|됨|함|할)|\b(?:no|nope|not|stop|wait|don'?t|cancel|abort)\b|"
+                     r"never\s*mind|[?？]\s*$")  # 끝의 물음표 = 되묻는 말
+_SOLO = ("실행", "시작")  # 「테스트 먼저 실행」처럼 다른 일을 시키는 말과 갈리지 않는다 — 단독이거나 대답 머리 뒤일 때만
 
 
 def is_yes(text):
@@ -350,7 +356,13 @@ def is_yes(text):
     toks = re.findall(r"[0-9a-z가-힣ㄱ-ㅎ]+", low)
     while toks and toks[-1] in _TAIL_FILLER:
         toks.pop()
-    return bool(toks) and (bool(_YES_RE.fullmatch(toks[-1])) or toks[0] in _INTERJ)
+    if not toks:
+        return False
+    if toks[0] in _INTERJ:
+        return True
+    if not _YES_RE.fullmatch(toks[-1]):
+        return False
+    return len(toks) == 1 or not toks[-1].startswith(_SOLO)
 
 
 def approval_check(state, approval, not_before=0.0, minutes=60):

@@ -46,7 +46,11 @@ STATE_NAMES_RE = re.compile(r"auth-lock|retry-allow|prompts\.jsonl|run-log\.tsv|
 # 판정기·공용 모듈: 파일 경로로 부르든(server_hooks.py) 모듈로 부르든(import server_hooks · -m server_hooks ·
 # import server_run → .sc) 같은 것이다. 접속층을 스크립트 경로로 부르는 정상 실행(server_run.py)은 걸지 않는다.
 SELF_RE = re.compile(r"(?<![\w-])(?:server_hooks|server_common|server-unlock\.sh|server-guard\.sh)\b"
-                     r"|\b(?:import|from)\s+server_run\b|-m\s+server_run\b")
+                     r"|(?<![\w-])server_(?:run|lint)\b(?!\.py)")  # .py 없는 모듈 이름 = import·-m·__import__ 꼴
+# 모듈 이름을 이어 붙여 불러도(__import__('server_'+'run')) 결국 부르는 것은 잠금·승인 함수다 — 해석기와 함께 나오면 막는다.
+STATE_FN_RE = re.compile(r"\b(?:add_lock|remove_lock|read_locks|set_retry|clear_retry|read_retry|record_prompt|"
+                         r"load_prompts|begin_attempt|end_attempt|drop_dead_attempt|attempt_alive|read_attempt|"
+                         r"approval_check|said_recently|is_yes|unattended)\b")
 _CMD_POS = r"(?:^|[;&|({\n]|\$\(|\b(?:then|do|exec|env|nohup|time|source)\b|(?:^|\s)\.(?=\s))\s*(?:\w+=\S*\s+)*"
 INTERP_RE = re.compile(_CMD_POS + r"(?:\S*/)?(?:py|pythonw?3?|bash|sh|zsh|pwsh|powershell)(?:\.exe)?\b")
 SELF_EXEC_RE = re.compile(_CMD_POS + r"\S*(?<![\w-])(?:server_hooks\.py|server-unlock\.sh)\b")  # 셔뱅 직접 실행
@@ -177,7 +181,8 @@ def guard_command(cmd, cwd=""):
             block("R2", "server 상태 파일은 읽기만 한다. 인증 잠금은 사용자가 「<이름> 다시」라고 해야 풀린다.")
     if re.search(DIR_RE + r"state/?\*?(?=[\s;|&)]|$)", n) and DELETE_RE.search(n):
         block("R2", "상태 폴더를 지우거나 옮기지 않는다(인증 잠금이 사라진다).")
-    if (SELF_RE.search(n) and INTERP_RE.search(n) or SELF_EXEC_RE.search(n)) and not read_only(n):
+    if ((SELF_RE.search(n) or STATE_FN_RE.search(n)) and INTERP_RE.search(n) or SELF_EXEC_RE.search(n)) \
+            and not read_only(n):
         block("R2", "server hook 판정기·공용 모듈을 직접 실행하지 않는다(발화 기록·잠금 해제는 사용자 발화로만).")
 
     # R4
@@ -223,16 +228,9 @@ def guard(data):
 
 # ── 잠금 해제 ────────────────────────────────────────────────────
 
-def unattended():
-    """사람이 없는 세션(claude -p·SDK) — 그 프롬프트는 다른 Claude 가 쓴 글이다(실측: ATTENDED=0 · ENTRYPOINT=sdk-cli,
-    대화형은 1 · cli). 값이 없는 옛 판은 사람 있음으로 본다."""
-    return (os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0"
-            or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"))
-
-
 def unlock(data):
     prompt = str(data.get("prompt", ""))
-    if unattended():  # 승인 문구 후보로 남기지도, 「다시」로 풀지도 않는다
+    if sc.unattended():  # 승인 문구 후보로 남기지도, 「다시」로 풀지도 않는다
         if sc.read_locks(STATE) or sc.read_attempt(STATE) is not None:
             print("[server] 비대화 세션이라 발화를 기록하지 않고 「다시」도 받지 않습니다. 잠금은 사용자 대화 세션에서 풉니다.")
         return

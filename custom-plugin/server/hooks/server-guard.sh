@@ -4,7 +4,7 @@
 # python 을 못 찾거나 판정기가 죽으면 grep 백스톱으로 비밀 파일·secrets·상태 폴더·hook.php 를 막는다(fail-closed).
 STDIN_DATA="$(cat)"
 
-TRIGGER='\.pw|\.cnf|[{,](pw|cnf)[,}]|secrets|auth-lock|retry-allow|attempt|prompts\.jsonl|state[\/]+server|\.claude[\/]+state|server_hooks|server_common|server-unlock|server-guard|hook.*php|php.*hook|%[0-9a-fA-F]{2}|server_run|ssh|scp|sftp|plink|putty|paramiko|expect|mysql|rsync|telnet|kitty|fabric|"Grep"'
+TRIGGER='\.pw|\.cnf|[{,](pw|cnf)[,}]|secrets|auth-lock|retry-allow|attempt|prompts\.jsonl|state[\/]+server|\.claude[\/]+state|server_hooks|server_common|server-unlock|server-guard|hook.*php|php.*hook|%[0-9a-fA-F]{2}|server_run|server_lint|_locks?\b|_retry\b|_prompts?\b|approval_check|said_recently|is_yes|unattended|ssh|scp|sftp|plink|putty|paramiko|expect|mysql|rsync|telnet|kitty|fabric|"Grep"'
 printf '%s' "$STDIN_DATA" | grep -qiE "$TRIGGER" || exit 0
 
 # shellcheck source=server-py.sh
