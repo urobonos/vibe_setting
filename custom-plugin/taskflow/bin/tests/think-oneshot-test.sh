@@ -13,13 +13,14 @@ check() { if [ "$2" = "$3" ]; then pass=$((pass + 1)); echo "   PASS $1"; else f
 R="$THINK_ONESHOT_REPO"; W="$THINK_ONESHOT_WT"; RQ="$R/docs/wbs/issue/request"
 
 # ── 가짜 레포 ──
-mkdir -p "$R/docs/wbs/issue/pending" "$R/docs/wbs/issue/progress" "$R/docs/wbs/tools" "$R/vendor/bin" "$R/app"
+mkdir -p "$R/docs/wbs/issue/pending" "$R/docs/wbs/issue/progress" "$R/docs/wbs/tools" "$R/docs/wbs/phases" "$R/vendor/bin" "$R/app"
 git -C "$R" init -q -b develop
 printf 'docs/wbs/issue/request/\n' >> "$R/.git/info/exclude"   # 실 레포와 같이 요청서 폴더는 로컬 제외
 printf 'vendor/\n' > "$R/.gitignore"
 : > "$R/vendor/bin/phpunit"
 printf 'x\n' > "$R/app/x.php"
 printf '# ISS-1 기존\r\n상태: 대기\r\n' > "$R/docs/wbs/issue/pending/2026-11-01-ISS-1-a.md"
+printf '# 결정\r\n' > "$R/docs/wbs/phases/2026-08-11-90-decisions-remaining.md"; printf '# 다른\r\n' > "$R/docs/wbs/phases/2026-08-11-10-other.md"
 printf '# 규약\r\n\r\n**예외 도메인:** `local.test` · `Example.com`\r\n' > "$R/docs/wbs/issue/README.md"
 printf 'ISS-1\tMember\r\nISS-90\tCall\r\nISS-91\tCall\r\nISS-92\tCall\r\n' > "$R/docs/wbs/tools/iss-domain-map.tsv"
 cat > "$R/docs/wbs/tools/iss-list.py" <<'PY'
@@ -81,6 +82,9 @@ case "$FAKE_ACT" in
             printf '상태: DONE · 담당 a***@corp.invalid · 예시 user@EXAMPLE.com\r\n' > docs/wbs/feature/2026-11-25-feat-003-04.md; res 완료 "docs(wbs): FEAT-003-04 종결" ;;
   feat_out) mkdir -p docs/wbs/feature; printf 'x\r\n' > docs/wbs/feature/FEAT-LIST.md; printf 'z\n' >> app/x.php; res 완료 "docs(wbs): FEAT 기록" ;;
   feat_pii) mkdir -p docs/wbs/feature; printf '담당 abc@corp.invalid · 예시 u@local.test\r\n' > docs/wbs/feature/2026-11-25-feat-x.md; res 완료 "docs(wbs): FEAT 기록" ;;
+  dec_ok)   rec 기록; printf '| FEAT-003-06 | 결정 |\r\n' >> docs/wbs/phases/2026-08-11-90-decisions-remaining.md; res 완료 "docs(wbs): FEAT-003-06 결정 등재" ;;
+  dec_other) rec 기록; printf 'x\r\n' >> docs/wbs/phases/2026-08-11-10-other.md; res 완료 "docs(wbs): ISS-1 기록" ;;
+  dec_pii)  rec 기록; printf '담당 abc@corp.invalid\r\n' >> docs/wbs/phases/2026-08-11-90-decisions-remaining.md; res 완료 "docs(wbs): ISS-1 기록" ;;
   return_dirty) rec 기록; res 반환 "" ;;
   noresult) rec 기록 ;;
   noresult_new) printf '# ISS-7\r\n' > docs/wbs/issue/pending/2026-11-18-ISS-7-n.md ;;
@@ -201,9 +205,17 @@ check "settle 은 develop 을 옮기지 않는다" 1 "$(ahead)"
 check "ff 대상 · 부모 출력" yes "$(has "ff 대상: $(git -C "$R" rev-parse wip/think-oneshot) · 부모 = 현재 develop $(git -C "$R" rev-parse develop)" "$TMP/settle1.txt")"
 ops; check "OPS ff 뒤 미반영 0" 0 "$(ahead)"
 
+echo "== 결정 등재 파일 1개 — phases/ 의 그 파일만 허용 (결정 10) =="
+req dec_other; check "phases 다른 파일 → 4" 4 "$(T dec_other)"; check "dec_other 사유" yes "$(has '허용 밖 경로: docs/wbs/phases/2026-08-11-10-other.md' "$TMP/out-dec_other.txt")"
+req dec_pii; check "결정 파일 이메일 원문 → 4" 4 "$(T dec_pii)"; check "dec_pii 사유 · 값 안 찍음" "yes no" "$(has '이메일 원문 1건' "$TMP/out-dec_pii.txt") $(has 'abc@' "$TMP/out-dec_pii.txt")"
+check "결정 파일 거부 뒤 커밋 없음 · 깨끗" "0 0" "$(ahead) $(dirty)"
+check "프롬프트에 결정 파일" yes "$(has '결정 등재 파일 docs/wbs/phases/2026-08-11-90-decisions-remaining.md' "$TMP/prompt.txt")"
+req dec_ok; check "결정 파일 기록 → 0" 0 "$(T dec_ok)"; check "dec_ok 커밋 1개" 1 "$(ahead)"
+ops; check "dec_ok OPS ff 뒤 미반영 0" 0 "$(ahead)"
+
 echo "== KIND: FEAT — docs/wbs/feature/** 허용 =="
 req feat_iss; check "KIND 없는 요청이 feature 를 고치면 → 4" 4 "$(T feat_iss)"; check "feat_iss 사유" yes "$(has '허용 밖 경로: docs/wbs/feature' "$TMP/out-feat_iss.txt")"
-check "ISS 프롬프트 범위 그대로" yes "$(has 'docs/wbs/issue/\*\* 와 docs/wbs/tools/iss-domain-map.tsv 뿐' "$TMP/prompt.txt")"
+check "ISS 프롬프트 범위 — feature 없음" "yes no" "$(has '고칠 수 있는 파일은 docs/wbs/issue/\*\* · docs/wbs/tools/iss-domain-map.tsv · 결정 등재 파일 [^ ]*remaining.md 뿐' "$TMP/prompt.txt") $(has '고칠 수 있는 파일은 .*docs/wbs/feature' "$TMP/prompt.txt")"
 req feat_kind "KIND: MIG"; check "KIND 값 오류 → 1" 1 "$(T feat_kind)"
 req feat_out "KIND: FEAT"; check "FEAT 요청도 그 밖 경로는 → 4" 4 "$(T feat_out)"; check "feat_out 사유" yes "$(has '허용 밖 경로: app/x.php' "$TMP/out-feat_out.txt")"
 req feat_pii "KIND: FEAT"; check "feature 문서 이메일 원문 → 4" 4 "$(T feat_pii)"; check "feat_pii 사유 · 값 안 찍음" "yes no" "$(has '이메일 원문 1건' "$TMP/out-feat_pii.txt") $(has 'abc@' "$TMP/out-feat_pii.txt")"

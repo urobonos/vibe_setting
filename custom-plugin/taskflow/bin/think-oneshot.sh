@@ -75,8 +75,9 @@ LOCKLIB="$BIN_DIR/lib/regression-lock.sh"
 . "$BIN_DIR/lib/claude-run.sh"
 
 # 고칠 수 있는 경로 — 이 밖의 변경이 하나라도 있으면 커밋하지 않는다
-ALLOW_RE='^(docs/wbs/issue/.+|docs/wbs/tools/iss-domain-map\.tsv)$'
-ALLOW_FEAT_RE='^(docs/wbs/issue/.+|docs/wbs/tools/iss-domain-map\.tsv|docs/wbs/feature/.+)$'   # KIND: FEAT
+DEC_FILE=docs/wbs/phases/2026-08-11-90-decisions-remaining.md   # 결정 등재 파일 — phases/ 에서 이 1개만 연다(결정 10)
+ALLOW_RE='^(docs/wbs/issue/.+|docs/wbs/tools/iss-domain-map\.tsv|docs/wbs/phases/2026-08-11-90-decisions-remaining\.md)$'
+ALLOW_FEAT_RE='^(docs/wbs/issue/.+|docs/wbs/tools/iss-domain-map\.tsv|docs/wbs/phases/2026-08-11-90-decisions-remaining\.md|docs/wbs/feature/.+)$'   # KIND: FEAT
 ISS_README=docs/wbs/issue/README.md   # '**예외 도메인:**' 줄 = IssueDocsPiiGuardTest 예외 도메인 정본
 ISS_LIST=docs/wbs/issue/ISS-LIST.md
 DMAP=docs/wbs/tools/iss-domain-map.tsv
@@ -543,9 +544,9 @@ reserve_iss() {
 
 # ── run ──────────────────────────────────────────────────────────────────
 build_prompt() { # $1 run 폴더
-  local iss_rule files="docs/wbs/issue/** 와 docs/wbs/tools/iss-domain-map.tsv" outs="MIG·FEAT 문서" feat_rule=""
+  local iss_rule files="docs/wbs/issue/** · docs/wbs/tools/iss-domain-map.tsv · 결정 등재 파일 $DEC_FILE" outs="MIG·FEAT 문서 · 그 밖의 docs/wbs/phases/ 파일" feat_rule=""
   if [ "$KIND" = FEAT ]; then
-    files="docs/wbs/feature/** · docs/wbs/issue/** · docs/wbs/tools/iss-domain-map.tsv" outs="MIG 문서"
+    files="docs/wbs/feature/** · docs/wbs/issue/** · docs/wbs/tools/iss-domain-map.tsv · 결정 등재 파일 $DEC_FILE" outs="MIG 문서 · 그 밖의 docs/wbs/phases/ 파일"
     feat_rule=$'\n'"- FEAT 기록: 기존 FEAT 문서의 상태 · 결과 · 이력 반영과 태스크 종결. 상태를 바꾸면 docs/wbs/feature/FEAT-LIST.md 표도 같이 고친다(형식은 docs/wbs/feature/README.md). 시트 FEAT 탭은 건드리지 않는다(run 뒤 따로 맞춘다)."
   fi
   if [ -n "$RESV" ]; then
@@ -792,8 +793,8 @@ cmd_run() {
   g add -A
   bad=$(g diff --cached "$base" -U0 -- docs/wbs | bad_shas)
   [ -z "$bad" ] || { info "$used"; reject "$run" "$base" "develop 조상이 아닌 SHA 인용: $(echo $bad)"; }
-  # PII 가드(IssueDocsPiiGuardTest)는 docs/wbs/issue/ 만 본다 — feature 문서의 더한 줄은 여기서 본다(값은 찍지 않는다)
-  bad=$(g diff --cached "$base" -U0 -- docs/wbs/feature | grep '^+' | grep -v '^+++ [ab/]' | feat_emails)
+  # PII 가드(IssueDocsPiiGuardTest)는 docs/wbs/issue/ 만 본다 — feature 문서 · 결정 등재 파일의 더한 줄은 여기서 본다(값은 찍지 않는다)
+  bad=$(g diff --cached "$base" -U0 -- docs/wbs/feature "$DEC_FILE" | grep '^+' | grep -v '^+++ [ab/]' | feat_emails)
   [ "$bad" = 0 ] || { info "$used"; reject "$run" "$base" "feature 문서에 이메일 원문 ${bad}건 (PII — 첫글자***@도메인 으로 가린다)"; }
   chk_phpunit tests/unit/IssueDocsPiiGuardTest.php "$run/pii.txt" || { info "$used"; reject "$run" "$base" "PII 가드 실패 ($run/pii.txt)"; }
   chk_phpunit tests/unit/DocblockCitationTest.php "$run/docblock.txt" 1200 ||   # 레인 10개 동시 부하에서 600초 초과 실측(1388 L7 · 1362 L10)
