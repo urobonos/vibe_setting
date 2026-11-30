@@ -323,6 +323,15 @@ for v in "grep -qiE 'AKIA[0-9A-Z]{16}|-----BEGIN' \"\$f\"" 'token=$(cat "$TOKEN_
          "re='(password|secret)=(.+)'" 'token=(\S+)'; do
   check "패턴 · 참조 통과: $v" '' "$(sec "$v")"
 done
+echo "== 비밀값 판정 — 합성 고정값(zz+번호)은 통과, 그 꼴 밖 · 뒤따르는 쿼리 값은 잡음 =="
+for v in "// API_TOKEN = zz1332-a'];" 'token=zz1394-a&currency=USD' 'password = zz1306-secret' 'secret=zz1354-hermes-pw,' \
+         'token="zz1394-a"&x=1' "SECRET = 'zz1332'" 'url?token=zz1394-a&user_id=7)' 'password=zz1354-cr;'; do
+  check "합성값 통과: $v" '' "$(sec "$v")"
+done
+for v in 'token=zz1394-a&password=realsecret9' 'password="Ab&c=xyz123"' 'token=zz1394-a9fk2lmqpx7vrt3wz8yhb' \
+         'password=zz12-abcd' 'secret=zz1394-abcdefghij' 'DB_PASSWORD=Pa&ssw0rd!' 'token=zz1394-a-b-c-d-e' "password=hunter2secret'];"; do
+  check "합성 꼴 밖 잡음: $v" '키 · 비밀값' "$(sec "$v")"
+done
 echo "== red team 사전 점검 게이트 =="
 eval "$(grep -m1 '^REDTEAM_MARK=' "$SUT")"; eval "$(sed -n '/^redteam_problem() {/,/^}/p' "$SUT")"
 rt() { printf '%b' "$1" > "$TMP/rt.txt"; redteam_problem "$TMP/rt.txt"; }

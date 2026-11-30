@@ -217,8 +217,10 @@ fm_iss() { # $1 = 이슈 문서. frontmatter `이슈:` 값 (frontmatter · 키�
 #   문자 클래스 [..] · 반복 {n,} · \S \w \d \s(맨 앞 · ( [ | 뒤, 또는 뒤에 수량자) · .* .+ .? · 맨 앞 ^ · (..|..) 교대.
 #   `?` `(` `|` `*` 하나 든 실제 비밀번호(S3cr3t?Pass1 · Xy7!(kq9Z))는 실값으로 잡는다 — 근거 사본 검사 스크립트 오탐만 걷는다
 SECRET_PATTERN_RE='\$|\[[^]]*\]|\{[0-9]+,?[0-9]*\}|(^|[(|[])\\[SsWwDd]|\\[SsWwDd][*+?{]|\.[*+?]|^\^|\([^)]*\|[^)]*\)'
+#   레포 합성 고정값 꼴(`zz` + 이슈번호 + 짧은 접미 · 예 zz1394-a · zz1354-hermes-pw)은 실값이 아니다.
+#   따옴표 없는 값은 쿼리 꼴 `&이름=` 앞에서 끊고 끝 구두점(] ' " ; , ))을 뗀다 — 뒤따르는 `&이름=값` 은 따로 검사한다
 pub_secret() { # $1 = 파일
-  local v
+  local v synth='^zz[0-9]{3,5}(-[a-z][a-z0-9]{0,7}){0,4}$' amp='^([^&]*)&[A-Za-z_][A-Za-z0-9_]*='
   grep -qE 'AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,}' "$1" && return 0
   awk '{ sub(/\r$/, ""); l = $0; sub(/^[ \t]+/, "", l) }
     l ~ /-----BEGIN [A-Z0-9 ]+-----/ {
@@ -233,10 +235,17 @@ pub_secret() { # $1 = 파일
     END { exit !f }' "$1" && return 0
   while IFS= read -r v; do
     v=${v#*=}; v=${v#"${v%%[![:space:]]*}"}
-    case "$v" in \"*) v=${v#\"}; v=${v%%\"*} ;; \'*) v=${v#\'}; v=${v%%\'*} ;; esac
+    case "$v" in
+      \"*) v=${v#\"}; v=${v%%\"*} ;;
+      \'*) v=${v#\'}; v=${v%%\'*} ;;
+      *) [[ $v =~ $amp ]] && v=${BASH_REMATCH[1]}
+         v=${v%"${v##*[!]\'\";,)]}"} ;;
+    esac
     printf '%s' "$v" | grep -qE "$SECRET_PATTERN_RE" && continue
+    [[ $v =~ $synth ]] && continue
     [ ${#v} -ge 6 ] && return 0
-  done < <(grep -oiE "(password|passwd|secret|api[_-]?key|token)[[:space:]]*=[[:space:]]*(\"[^\"]*\"|'[^']*'|[^[:space:]]+)" "$1")
+  done < <({ cat "$1"; sed -E 's/&([A-Za-z_][A-Za-z0-9_]*=)/ \1/g' "$1"; } \
+           | grep -oiE "(password|passwd|secret|api[_-]?key|token)[[:space:]]*=[[:space:]]*(\"[^\"]*\"|'[^']*'|[^[:space:]]+)")
   return 1
 }
 
