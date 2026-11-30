@@ -23,6 +23,8 @@
    - wrapper {sudo, xargs, command, exec, nohup, env} 뒤도 명령 자리다(xargs rm · command rm 은 잡고, command -v rm · which rm 은 통과).
    - 쓰기 리다이렉트 대상이 /dev/ · fd(&) 면 무해, 실제 파일이면 대상이다. 입력 리다이렉트(< << <<<)의 피연산자는 읽는 쪽이라 대상이 아니다.
    - git 은 MUT 가 아니다 — git show · log · diff 같은 읽기 명령은 쓰기 리다이렉트가 없으면 통과한다(git 은 branch-enforce 소관).
+   - sed 는 -i · --in-place 일 때만 편집이다 — 스크립트 인자(-e · -f 가 없으면 첫 비옵션 인자)를 뺀 파일 인자가 대상이다(sed_inplace).
+     파일 인자가 없으면(xargs sed -i 등) 대상 미상으로 막는다. perl -i 등 다른 제자리 편집기는 보지 않는다.
 
 3. cd 추적 — `cd 절대경로 &&` 뒤의 상대 대상은 그 경로 기준으로 잇는다. `&&` 가 아닌 연산자(; | || & ( ))를 만나면 원래 cwd 로 돌아간다
    (cd 실패 · 서브셸 · 파이프라인에서는 뒤 명령이 원래 cwd 에서 돌 수 있다). 위치를 알 수 없는 cd 뒤의 상대 대상은 미해석으로 막는다.
@@ -472,6 +474,55 @@ def literal_vars(cmd, toks):
         return {}
 
 
+def sed_inplace(toks, j):
+    """sed 인자(toks[j:] 절 끝까지)에 -i 가 있으면 (True, 파일 토큰 위치들). GNU sed 옵션 꼴 기준.
+    -e · -f · -l 은 다음 인자를 먹고, -e · -f 가 없으면 첫 비옵션 인자가 스크립트다."""
+    inplace = False
+    script_given = False
+    operands = []
+    opts_done = False
+    while j < len(toks) and toks[j] not in OPS:
+        t = toks[j]
+        if t in REDIR or t in FDDUP or t in INREDIR:
+            j += 2                      # 리다이렉트 피연산자는 sed 인자가 아니다
+            continue
+        if t.isdigit() and j + 1 < len(toks) and (toks[j + 1] in REDIR or toks[j + 1] in FDDUP
+                                                  or toks[j + 1] in INREDIR):
+            j += 1
+            continue
+        if not opts_done and t == '--':
+            opts_done = True
+        elif not opts_done and t.startswith('--'):
+            name, eq, _ = t.partition('=')
+            if name == '--in-place':
+                inplace = True
+            elif name in ('--expression', '--file'):
+                script_given = True
+                if not eq:
+                    j += 1
+            elif name == '--line-length' and not eq:
+                j += 1
+        elif not opts_done and t.startswith('-') and t != '-':
+            k = 1
+            while k < len(t):
+                c = t[k]
+                if c == 'i':
+                    inplace = True
+                    break               # 나머지는 백업 접미사
+                if c in 'efl':
+                    if c in 'ef':
+                        script_given = True
+                    if k == len(t) - 1:
+                        j += 1          # 값이 다음 인자
+                    break
+                k += 1
+        else:
+            operands.append(j)
+        j += 1
+    files = operands if script_given else operands[1:]
+    return inplace, files
+
+
 def main():
     try:
         cmd = (json.load(sys.stdin).get('tool_input') or {}).get('command') or ''
@@ -492,6 +543,7 @@ def main():
     targets = []
     cd_base = None                      # `cd 절대경로 &&` 가 확정한 기준 디렉토리
     cd_lost = False                     # 위치를 알 수 없는 cd 이후
+    sed_files = set()                   # sed -i 가 고치는 파일 토큰 위치
 
     def add_target(t, pos):
         nonlocal unres
@@ -568,9 +620,21 @@ def main():
                     need_tgt = True
                 at_cmd = False
                 continue
+            if t == 'sed':
+                inplace, files = sed_inplace(toks, i + 1)
+                if inplace:
+                    hit = True
+                    sed_files.update(files)
+                    if not files:
+                        unres = True    # 파일 없는 sed -i — 대상 미상
+                at_cmd = False
+                continue
             if t in WRAP:
                 continue
             at_cmd = False
+            continue
+        if i in sed_files:
+            add_target(t, i)
             continue
         if cur_mut:
             if t == '--' or t.startswith('-'):

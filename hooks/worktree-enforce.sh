@@ -165,7 +165,7 @@ case "$TOOL_NAME" in
     # 경로를 알 수 없는 대상(__UNRESOLVED__ · $VAR · 명령 치환)이나 대상 0개면 남은 대상 확인을 마친 뒤 cwd 로 판정한다.
     # `..` 대상은 경로를 알 수 있다 — 면제(경로 패턴 · #10)는 안 주고 실제 디렉토리로 풀어 판정한다.
     # 그 밖에 전부 면제 · git 작업 트리 밖이면 통과.
-    _wt_unres=0
+    _wt_unres=0; _wt_fallback=0
     [ -z "$TARGETS" ] && _wt_unres=1
     while IFS= read -r T; do
       [ -z "$T" ] && continue
@@ -184,7 +184,7 @@ case "$TOOL_NAME" in
       command -v log_event >/dev/null 2>&1 && log_event "worktree-enforce" "pass" "reason=bash-targets-exempt-or-outside-git"
       exit 0
     fi
-    [ -z "$FILE_PATH" ] && FILE_PATH="$CWD0"
+    [ -z "$FILE_PATH" ] && { FILE_PATH="$CWD0"; _wt_fallback=1; }
     ;;
   *)
     exit 0
@@ -205,6 +205,20 @@ _wt_target_blocks "$FILE_PATH" || exit 0
 # (별도 cwd 보조 검사를 추가하면 Edit 모드 우회 통로가 된다 — 추가 금지)
 
 CWD=$(pwd 2>/dev/null | sed 's|\\|/|g')
+if [ "${_wt_fallback:-0}" = 1 ]; then
+  # 대상 경로를 못 풀어 cwd 로 판정한 차단 — worktree 를 만들 일이 아니라 쓰기 목적지를 다시 적을 일이다
+  echo "[WORKTREE-ENFORCE] 차단: 쓰기 대상 경로를 풀지 못해 cwd 로 판정했다" >&2
+  echo "              cwd: $FILE_PATH" >&2
+  echo "              조치: 쓰기 목적지(> · >> · tee · cp/mv/rm 인자 · sed -i 파일)를 리터럴 절대경로로 적는다" >&2
+  echo "                못 푸는 꼴: \$VAR · \$(…) · 백틱 · 같은 명령에 작은따옴표 · heredoc · { } · glob · read 가 있을 때의 변수 ·" >&2
+  echo "                           cd 뒤 상대경로(cd 가 && 로 이어지지 않으면) · 파일 인자 없는 sed -i" >&2
+  echo "                목적지가 정말 추적 레포 안이면 아래 worktree 절차를 따른다" >&2
+  echo "              worktree 절차:" >&2
+  echo "                신규 작업 = git worktree add ~/.claude/worktrees/{sid}-{slug} -b wip/{sid}-{slug}" >&2
+  echo "              SSOT: CLAUDE.md §4.3 \"worktree 항상 강제\" · 판정 = hooks/lib/bash-mutation-parse.py" >&2
+  command -v log_event >/dev/null 2>&1 && log_event "worktree-enforce" "block" "reason=target-unresolved"
+  exit 2
+fi
 echo "[WORKTREE-ENFORCE] 차단: worktree 진입 필수 (정책 2026-05-20)" >&2
 echo "              파일: $FILE_PATH" >&2
 echo "              cwd: $CWD" >&2

@@ -123,6 +123,25 @@ N1=$D; touch \$N1.t3")"
 check "67 대조 — 일반 줄바꿈 뒤 대입은 통과"   0 "$(run_bash "echo a
 N1=$D; touch \$N1.t4")"
 
+echo "== 미해석 대체 판정 메시지 — 조치가 「리터럴 절대경로」 인가 (A) =="
+run_bash "N=$D; sed 's/a/b/' x > \$N/o" > /dev/null
+grep -q '쓰기 대상 경로를 풀지 못해' "$TMP/o.txt" && grep -q '리터럴 절대경로' "$TMP/o.txt"; check "68 미해석 → 분리 메시지" 0 "$?"
+run_bash "echo a > $A/src/f.txt" > /dev/null
+grep -q 'worktree 진입 필수' "$TMP/o.txt" && ! grep -q '풀지 못해' "$TMP/o.txt"; check "69 대조 — 해석된 레포 대상은 기존 메시지" 0 "$?"
+
+echo "== sed -i 는 편집이다 (C) =="
+check "70 sed -i 레포 파일"                   2 "$(run_bash "sed -i 's/x/y/' $A/src/f.txt")"
+check "71 sed -i.bak 레포 파일"               2 "$(run_bash "sed -i.bak 's/x/y/' $A/src/f.txt")"
+check "72 sed -Ei 결합 옵션"                  2 "$(run_bash "sed -Ei 's/x/y/' $A/src/f.txt")"
+check "73 sed --in-place -e 스크립트"         2 "$(run_bash "sed --in-place -e 's/x/y/' $A/src/f.txt")"
+check "74 sed -i 상대경로(cwd=레포)"          2 "$(run_bash "sed -i 's/x/y/' src/f.txt")"
+check "75 sed -i 면제 경로"                   0 "$(run_bash "sed -i 's/x/y/' $D/f.txt")"
+check "76 sed -i 파일 둘 중 하나 레포"        2 "$(run_bash "sed -i -e 's/x/y/' $D/f.txt $A/src/f.txt")"
+check "77 xargs sed -i (파일 미상)"           2 "$(run_bash "ls | xargs sed -i 's/x/y/'")"
+check "78 대조 — sed -n 읽기"                 0 "$(run_bash "sed -n 1p $A/src/f.txt")"
+check "79 대조 — sed 스크립트만 레포 경로처럼" 0 "$(run_bash "sed -e 's/x/y/' -i $D/f.txt")"
+check "80 대조 — sed 출력 리다이렉트 면제"    0 "$(run_bash "sed 's/x/y/' $A/src/f.txt > $D/o.txt")"
+
 echo
 echo "===== PASS $pass / FAIL $fail ====="
 [ "$fail" -eq 0 ]
