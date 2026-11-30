@@ -183,7 +183,14 @@ if [[ "$TOOL_NAME" == "Edit" || "$TOOL_NAME" == "Write" || "$TOOL_NAME" == "Mult
   # override 마커(/tmp/claude_trivial_${SESSION_ID}, 핫픽스) 존재 시 통과.
   # 판정 원재료(REGISTRY) 부재 시 fail-open(통과) — 전역 게이트라 미상 시 차단 금지.
   # SSOT: docs/claude-harness/output/analysis/2026-07-08-code-lifecycle-enforcement.
-  if command -v is_hard_code_file >/dev/null 2>&1 && is_hard_code_file "$FILE_PATH"; then
+  # 세션 scratchpad — 하니스가 세션마다 주는 레포 밖 임시 작업장(…/Temp/claude/<프로젝트>/<세션 id>/scratchpad/).
+  #   이 세션 id 의 폴더만 면제한다 — 다른 세션 폴더 · 레포 안 파일은 그대로 plan-before 를 받는다.
+  #   ('..' 세그먼트는 위에서 이미 거부했다)
+  _scratch_own=0
+  if [ -n "${SESSION_ID:-}" ]; then
+    case "${FILE_PATH,,}" in */appdata/local/temp/claude/*/"${SESSION_ID,,}"/scratchpad/?*) _scratch_own=1 ;; esac
+  fi
+  if [ "$_scratch_own" = 0 ] && command -v is_hard_code_file >/dev/null 2>&1 && is_hard_code_file "$FILE_PATH"; then
     # trivial override 마커 = 30분 시간창 내(find -mmin -30)만 유효 (self-expiry, 스테일 우회 차단).
     _trivial_marker="/tmp/claude_trivial_${SESSION_ID}"
     _trivial_active=0
@@ -223,13 +230,6 @@ if [[ "$TOOL_NAME" == "Edit" || "$TOOL_NAME" == "Write" || "$TOOL_NAME" == "Mult
           command -v log_event >/dev/null 2>&1 && log_event "gate-enforce" "pass" "reason=code-loop-spec"
         fi
 
-        if [ "$_plan_ok" -ne 1 ]; then
-          echo "[GATE BLOCKED] 코드 변경 전 계획 필요 — /taskflow:plan 으로 §계획을 세우고 'Status: Plan Complete' 부착 후 수정하세요. trivial 핫픽스면 '핫픽스' 키워드로 override 하세요. [$FILE_PATH]" >&2
-          command -v log_event >/dev/null 2>&1 && log_event "gate-enforce" "block" "reason=plan-before"
-          exit 2
-        fi
-      fi
-      # REGISTRY 부재 = 판정 원재료 없음 → fail-open (통과)
         # think-oneshot measure run — 요청서가 계획이고, 측정 트리는 매 run 새로 만드는 시험장이다.
         # 환경변수는 포인터일 뿐이다. 판정 = run 폴더가 state/think-oneshot 아래 · STATE 가 running ·
         # 요청서 MODE: measure · 대상이 그 요청서 MEASURE_DIR 이름의 측정 트리(worktrees/think-measure/<이름>/) 안.
@@ -239,6 +239,13 @@ if [[ "$TOOL_NAME" == "Edit" || "$TOOL_NAME" == "Write" || "$TOOL_NAME" == "Mult
           command -v log_event >/dev/null 2>&1 && log_event "gate-enforce" "pass" "reason=think-measure-tree"
         fi
 
+        if [ "$_plan_ok" -ne 1 ]; then
+          echo "[GATE BLOCKED] 코드 변경 전 계획 필요 — /taskflow:plan 으로 §계획을 세우고 'Status: Plan Complete' 부착 후 수정하세요. trivial 핫픽스면 '핫픽스' 키워드로 override 하세요. [$FILE_PATH]" >&2
+          command -v log_event >/dev/null 2>&1 && log_event "gate-enforce" "block" "reason=plan-before"
+          exit 2
+        fi
+      fi
+      # REGISTRY 부재 = 판정 원재료 없음 → fail-open (통과)
     fi
     # code-touched 마커 (backlog verify-e2e-check-doc-exempt) — hard-code(php/js/ts/py/sql) 파일이
     # 차단 없이 이 지점에 도달 = 이 세션이 실제 코드를 변경했다. doc-unified-check.sh 의 v_verify_e2e 가
