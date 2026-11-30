@@ -31,6 +31,7 @@
 #                                                 N 생략 = ff 대기 레인, 없으면 첫 미정착 레인. 한 번에 레인 1개
 #   think-oneshot.sh discard --yes [--lane N]     develop 에 안 간 커밋을 버린다 (패치는 run 폴더에 남김, 기본 레인 1)
 #   think-oneshot.sh status                       레인별 상태와 최근 run
+#   think-oneshot.sh restore <run 폴더>           커밋 안 한 run 의 회수본(withdrawn/)을 요청서 폴더로 되돌린다 (발행 게이트 재검사)
 #
 # 요청 파일 머리(첫 빈 줄 전까지, 모두 선택):
 #   MODE: measure                  measure 모드. 없으면 doc 모드
@@ -47,7 +48,8 @@
 #
 # 종료 코드: 0 성공 / 1 사용·준비 오류 / 3 모델이 범위 밖으로 반환 / 4 게이트 거부(커밋 안 함)
 #           5 모델 실행 실패·시간 초과·레이트 리밋 / 6 측정불일치(커밋 안 함) / 7 settle 보류
-#           8 빈 레인 없음(미반영 커밋 레인뿐이면 바로)·대상 겹침 대기 초과 / 129·130·143 HUP·INT·TERM
+#           8 빈 레인 없음(미반영 커밋 레인뿐이면 바로)·대상 겹침 대기 초과 / 9 restore 충돌(아무것도 안 씀)
+#           129·130·143 HUP·INT·TERM
 #
 # 환경변수: THINK_ONESHOT_MODEL(기본 opus) · THINK_ONESHOT_EFFORT(기본 xhigh) · THINK_ONESHOT_TIMEOUT_MIN(기본 doc 60 · measure 180)
 #           THINK_ONESHOT_PERM(기본 auto) · THINK_ONESHOT_LANES(기본 6) · THINK_ONESHOT_WAIT_MIN(기본 30)
@@ -932,6 +934,65 @@ cmd_discard() {
   echo "=== 레인 $LANE: $BR 를 $BASE 로 되돌렸다 (버린 커밋 ${n}개)"
 }
 
+# ── restore ──────────────────────────────────────────────────────────────
+# 커밋하지 않은 run 의 회수본(withdrawn/)을 요청서 폴더로 되돌린다 — 형식 반려 뒤 재측정 없이 다시 발행할 때.
+# 모델이 cp 로 하던 기계적 단계다(도구 · 훅 판정이 끼면 반려 하나가 재측정 run 이 된다 — 결정 9-H H-3).
+#   격리분(quarantine/)은 되돌리지 않는다.
+#   자리: 비었거나 회수 때 되돌린 이전본 그대로면 쓴다 · 회수본과 같으면 건너뛴다 · 그 밖(회수 뒤 누가 고쳤다)이면 하나도 쓰지 않는다.
+#   쓴 뒤 발행 게이트(요청서 = pub_problem · 사본 = pub_content)를 다시 돌리고, 하나라도 걸리면 쓴 것을 전부 되돌린다.
+#   실행 중인 run 이 같은 PUBLISH 이름을 쥐고 있으면 쓰지 않는다(그 run 의 발행분으로 잡혀 회수된다).
+cmd_restore() {
+  local d st p r w b x bad="" list="" wrote="" busy="" nw=0 ns=0
+  [ -n "${1:-}" ] || die "복원할 run 폴더가 필요하다: think-oneshot.sh restore <run 폴더>"
+  d=$(cd "$1" 2>/dev/null && pwd) || die "run 폴더 없음: $1"
+  case "$d" in "$(cd "$STATE" 2>/dev/null && pwd)"/2?*) ;; *) die "run 폴더는 $STATE 아래 run 이어야 한다: $d" ;; esac
+  st=$(head -1 "$d/STATE" 2>/dev/null | tr -d '\r')
+  case "$st" in running*|committed*|settle-ready*|discarded*|"") die "이 run 은 복원 대상이 아니다(STATE: ${st:-없음})" ;; esac
+  [ -d "$d/withdrawn" ] && list=$(cd "$d/withdrawn" && shopt -s globstar nullglob dotglob \
+    && for p in **; do [ -f "$p" ] && printf '%s\n' "$p"; done)
+  [ -n "$list" ] || die "회수본 없음: $d/withdrawn"
+  gm_lock   # 다른 run 의 발행 스냅샷 · 회수와 겹치지 않게
+  for x in "$STATE"/2*/; do
+    x="${x%/}"; [ "$x" = "$d" ] && continue
+    case "$(head -1 "$x/STATE" 2>/dev/null)" in running*) ;; *) continue ;; esac
+    for p in $(REQ="$x/request.md" hdr PUBLISH | tr ',' ' '); do
+      printf '%s\n' "$list" | grep -qxF -- "$p" && busy="$busy${busy:+ · }$p(${x##*/})"
+    done
+  done
+  [ -z "$busy" ] || die "실행 중인 run 이 같은 요청서를 발행 중이다 — 아무것도 쓰지 않았다: $busy" 9
+  while IFS= read -r p; do
+    w="$d/withdrawn/$p"; b="$d/pub-before/$p"
+    case "/$p/" in */../*) bad="$bad${bad:+ · }$p(..)"; continue ;; esac
+    [ ! -e "$REQDIR/$p" ] || cmp -s "$w" "$REQDIR/$p" || { [ -f "$b" ] && cmp -s "$b" "$REQDIR/$p"; } \
+      || bad="$bad${bad:+ · }$p"
+  done <<< "$list"
+  [ -z "$bad" ] || die "요청서 폴더의 판이 회수 뒤 바뀌었다 — 아무것도 쓰지 않았다: $bad" 9
+  trap '' TERM INT HUP   # 쓰기 ~ 재검사 ~ 되돌리기는 끊기지 않게
+  while IFS= read -r p; do
+    w="$d/withdrawn/$p"
+    [ -e "$REQDIR/$p" ] && cmp -s "$w" "$REQDIR/$p" && { ns=$((ns+1)); continue; }
+    x=n; [ -e "$REQDIR/$p" ] && x=o
+    mkdir -p "$REQDIR/$(dirname "$p")" && cp -p "$w" "$REQDIR/$p" || { bad="복사 실패: $p"; break; }
+    wrote="$wrote$x $p"$'\n'; nw=$((nw+1))
+  done <<< "$list"
+  if [ -z "$bad" ]; then   # 인용 사본이 자리에 있어야 md5 를 본다 — 다 쓴 뒤 검사한다
+    while IFS= read -r p; do
+      case "$p" in ref/*) r=$(pub_content "$REQDIR/$p") ;; *) r=$(pub_problem "$REQDIR/$p" "$d/pub-before/$p") ;; esac
+      [ -z "$r" ] || bad="$bad${bad:+ · }$p: $r"
+    done <<< "$list"
+  fi
+  if [ -n "$bad" ]; then
+    while read -r x p; do
+      [ -n "$p" ] || continue
+      if [ "$x" = o ]; then cp -p "$d/pub-before/$p" "$REQDIR/$p"; else rm -f "$REQDIR/$p"; fi \
+        || echo "!!! 되돌리기 실패 — $REQDIR/$p 확인 필요" | tee -a "$d/WARN.md" >&2
+    done <<< "$wrote"
+    die "복원본이 발행 게이트에 걸려 쓴 것을 되돌렸다: $bad" 4
+  fi
+  printf '%s 복원 %s개 · 같아서 건너뜀 %s개\n%s' "$(date '+%F %T')" "$nw" "$ns" "$wrote" >> "$d/restored.log"
+  echo "=== 회수본 복원: 씀 ${nw}개 · 같아서 건너뜀 ${ns}개 → $REQDIR (기록: $d/restored.log)"
+}
+
 cmd_status() {
   local k h
   for k in $(seq 1 "$LANES"); do
@@ -954,5 +1015,6 @@ case "${1:-}" in
   settle)  shift; cmd_settle "$@" ;;
   discard) shift; cmd_discard "$@" ;;
   status)  cmd_status ;;
+  restore) shift; cmd_restore "$@" ;;
   *)       sed -n '2,/^set -uo pipefail/p' "$0" | sed '$d' | sed 's/^# \?//' ;;
 esac

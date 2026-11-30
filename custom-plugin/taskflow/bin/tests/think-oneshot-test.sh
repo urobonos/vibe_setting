@@ -533,6 +533,43 @@ bash "$SUT" settle > "$TMP/s-crlf.txt" 2>&1; rc=$?
 check "CRLF 재생성 settle → 0" 0 "$rc"; [ "$rc" = 0 ] || sed 's/^/      /' "$TMP/s-crlf.txt"
 unset FAKE_NL; git -C "$R" config core.autocrlf false
 
+echo "== restore — 커밋 안 한 run 의 회수본을 요청서 폴더로 (결정 9-H H-3)"
+RS="$THINK_ONESHOT_STATE/20990101-000000-L1-rs"
+rs_mk() { # $1 = STATE · $2 = 인용 md5(빈 값 = 실제 값)
+  rm -rf "$RS" "$RQ/claude_rs.txt" "$RQ/ref/rs9-a.txt"; mkdir -p "$RS/withdrawn/ref" "$RS/pub-before" "$RS/quarantine" "$RQ/ref"
+  printf '%s\n' "$1" > "$RS/STATE"
+  printf 'rs 사본\n' > "$RS/withdrawn/ref/rs9-a.txt"; printf 'pw 사본\n' > "$RS/quarantine/q.txt"
+  local m="${2:-$(md5sum "$RS/withdrawn/ref/rs9-a.txt" | cut -c1-32)}"
+  printf '# 요청 rs\n' > "$RS/pub-before/claude_rs.txt"; cp "$RS/pub-before/claude_rs.txt" "$RQ/claude_rs.txt"
+  printf '# 요청 rs\n근거 ref/rs9-a.txt md5 %s\n' "$m" > "$RS/withdrawn/claude_rs.txt"
+}
+rs_run() { bash "$SUT" restore "$@" > "$TMP/rs-out.txt" 2>&1; echo $?; }
+rs_mk 'rejected: 커밋 메시지: 형식'
+check "restore — 반려 run 복원 → 0" 0 "$(rs_run "$RS")"
+check "restore — 요청서 · 사본이 회수본 그대로 · 격리분은 안 씀 · 기록" "yes yes no yes" \
+  "$(cmp -s "$RS/withdrawn/claude_rs.txt" "$RQ/claude_rs.txt" && echo yes) $(cmp -s "$RS/withdrawn/ref/rs9-a.txt" "$RQ/ref/rs9-a.txt" && echo yes) $([ -e "$RQ/q.txt" ] && echo yes || echo no) $([ -s "$RS/restored.log" ] && echo yes)"
+check "restore — 다시 부르면 같아서 건너뜀 → 0 · 씀 0개" "0 1" "$(rs_run "$RS") $(grep -c '씀 0개 · 같아서 건너뜀 2개' "$TMP/rs-out.txt")"
+rs_mk 'returned'; printf '# 누가 고침\n' > "$RQ/claude_rs.txt"
+check "restore — 회수 뒤 바뀐 자리면 하나도 안 씀 → 9" "9 no 고침" "$(rs_run "$RS") $([ -e "$RQ/ref/rs9-a.txt" ] && echo yes || echo no) $(grep -o '고침' "$RQ/claude_rs.txt")"
+rs_mk 'measure-mismatch' 00000000000000000000000000000000
+check "restore — 재검사(md5 불일치)에 걸리면 쓴 것을 되돌림 → 4" "4 1 no yes" \
+  "$(rs_run "$RS") $(grep -c 'md5 불일치' "$TMP/rs-out.txt") $([ -e "$RQ/ref/rs9-a.txt" ] && echo yes || echo no) $(cmp -s "$RS/pub-before/claude_rs.txt" "$RQ/claude_rs.txt" && echo yes)"
+rs_mk 'rejected: x'; printf 'password = hunter2secret\n' > "$RS/withdrawn/ref/rs9-a.txt"
+sed -i "s/md5 .*/md5 $(md5sum "$RS/withdrawn/ref/rs9-a.txt" | cut -c1-32)/" "$RS/withdrawn/claude_rs.txt"
+check "restore — 사본 비밀값이면 되돌림 → 4" "4 no" "$(rs_run "$RS") $([ -e "$RQ/ref/rs9-a.txt" ] && echo yes || echo no)"
+for st in 'running (레인 1)' 'committed abc (레인 1)' 'settle-ready abc' discarded; do
+  rs_mk "$st"; check "restore — STATE '$st' 는 거부 → 1 · 안 씀" "1 no" "$(rs_run "$RS") $([ -e "$RQ/ref/rs9-a.txt" ] && echo yes || echo no)"
+done
+rs_mk 'rejected: x'; mkdir -p "$TMP/fake-2099"; cp -r "$RS/." "$TMP/fake-2099/"
+check "restore — STATE 밖 폴더는 거부 → 1" 1 "$(rs_run "$TMP/fake-2099")"
+check "restore — 인자 없음 → 1" 1 "$(rs_run)"
+RB="$THINK_ONESHOT_STATE/20990101-000001-L2-busy"; mkdir -p "$RB"; printf 'running (레인 2)\n' > "$RB/STATE"
+printf 'MODE: measure\nPUBLISH: claude_rs.txt\n\n본문\n' > "$RB/request.md"
+check "restore — 실행 중 run 이 같은 PUBLISH 면 안 씀 → 9" "9 no" "$(rs_run "$RS") $([ -e "$RQ/ref/rs9-a.txt" ] && echo yes || echo no)"
+printf 'done\n' > "$RB/STATE"
+check "restore — 그 run 이 끝나면 복원 → 0" 0 "$(rs_run "$RS")"
+rm -rf "$RS" "$RB" "$TMP/fake-2099" "$RQ/claude_rs.txt" "$RQ/ref/rs9-a.txt"
+
 git -C "$R" worktree remove --force "$W" 2>/dev/null; git -C "$R" worktree remove --force "$W-2" 2>/dev/null
 echo "== 결과: PASS $pass / FAIL $fail"
 [ "$fail" = 0 ]
