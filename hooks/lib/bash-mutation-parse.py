@@ -26,8 +26,14 @@
    - sed 는 -i · --in-place 일 때만 편집이다 — 스크립트 인자(-e · -f 가 없으면 첫 비옵션 인자)를 뺀 파일 인자가 대상이다(sed_inplace).
      파일 인자가 없으면(xargs sed -i 등) 대상 미상으로 막는다. perl -i 등 다른 제자리 편집기는 보지 않는다.
 
-3. cd 추적 — `cd 절대경로 &&` 뒤의 상대 대상은 그 경로 기준으로 잇는다. `&&` 가 아닌 연산자(; | || & ( ))를 만나면 원래 cwd 로 돌아간다
-   (cd 실패 · 서브셸 · 파이프라인에서는 뒤 명령이 원래 cwd 에서 돌 수 있다). 위치를 알 수 없는 cd 뒤의 상대 대상은 미해석으로 막는다.
+3. cd 추적 — 셸 의미대로 따라간다. cd 는 같은 셸에서 `;` · 줄바꿈 · `&&` 뒤에도 남는다.
+   기준으로 삼는 cd = 대상이 리터럴 절대경로(또는 확정된 기준 아래 상대경로). `&&` 목록 안에서는 그대로 기준이고(실패하면 뒤가 안 돈다),
+   목록 밖(; · 줄바꿈 뒤)까지는 판정 시점에 실재하는 디렉토리일 때만 남긴다 — 실패할 cd 가 아니다(확인 못 하는 MSYS 마운트 꼴은 목록 안에서만).
+   그 밖의 cd(변수 · 없는 디렉토리 · cd - · 인자 없음 · pushd · popd)는 위치 미상(cd_lost)으로 두고 그 뒤 상대 대상은 미해석으로 막는다.
+   위치 미상이 되는 곳: 조건부 cd(`a && cd X` · `a || cd X`) 뒤의 `;` · cd 가 든 목록의 `||` · `&` 뒤 · cd 가 든 파이프 원소의 `|` 뒤.
+   `( … )` 는 들어갈 때 위치를 저장하고 나올 때 되돌린다. 명령 치환 · 셸이 읽는 heredoc 본문은 표지(SUB_OPEN · BODY_OPEN · GRP_CLOSE)로
+   감싼다 — 치환은 끝에 모여 붙으므로 앞선 cd 가 하나라도 있으면 위치 미상에서 시작하고, 본문 안에 cd 가 있으면 끝난 뒤 위치 미상이다.
+   잔여 누수: 같은 명령 안에서 cd 앞에 그 디렉토리를 지우거나 바꾸는 꼴(`rm -r X; cd X; > a` — rm 자체는 판정을 받는다).
 
 잔여 누수(추적 안 함 — Claude 가 쓰지 않는 꼴 + 다층 방어): `>& file` · 옵션이 끼인 xargs(-0 · -I) rm · timeout ·
   셸이 읽는 문자열 인자(bash -c '…' · eval '…') · 예약어 뒤 명령(do · then · else · if · while · { · ! · time 뒤의 rm —
@@ -39,6 +45,7 @@
   명령 이름 자리의 SAFE 밖 builtin(export · read · [ · test …) · 다른 `$` 전개가 하나라도 있으면 리터럴로 쓴 경로와 달리 막힌다.
 """
 import json
+import os
 import re
 import shlex
 import sys
@@ -56,6 +63,7 @@ MASK_CHARS = '><|&;()\'"\\`'
 MASK = {c: chr(0xE000 + k) for k, c in enumerate(MASK_CHARS)}
 UNMASK = {v: c for c, v in MASK.items()}
 PLACE = '$S'
+SUB_OPEN, BODY_OPEN, GRP_CLOSE = '\ue0f3', '\ue0f1', '\ue0f2'   # cd 위치 표지 — 명령 치환 · 셸 heredoc 본문 앞뒤
 
 
 class Unbalanced(ValueError):
@@ -77,6 +85,20 @@ def split_ops(toks):
     return res
 
 
+def real_dir(p):
+    """판정 시점에 실재하는 디렉토리인가 — `~` · MSYS `/c/` 꼴을 풀어 본다. 못 풀면 아니다."""
+    p = p.replace('\\', '/')
+    if p == '~' or p.startswith('~/'):
+        p = (os.environ.get('HOME') or os.path.expanduser('~')).replace('\\', '/') + p[1:]
+    m = re.match(r'^/([A-Za-z])(/|$)', p)
+    if m and os.name == 'nt':
+        p = m.group(1) + ':/' + p[3:]
+    try:
+        return os.path.isdir(p)
+    except (OSError, ValueError):
+        return False
+
+
 def is_abs(t):
     return t.startswith(('/', '~')) or re.match(r'^[A-Za-z]:[\\/]', t) is not None
 
@@ -85,6 +107,11 @@ def out(hit, targets, unres):
     print('1' if hit else '0')
     if unres:
         print('__UNRESOLVED__')
+    has_var = any('$' in x for x in targets)
+    for w in WHY:
+        if w.startswith('변수 불신') and not has_var:
+            continue                    # 변수 대상이 없으면 불신 사유는 이번 차단과 무관하다
+        print('__WHY__ ' + ''.join(UNMASK.get(ch, ch) for ch in w).replace('\n', ' '))
     for x in targets:
         print(''.join(UNMASK.get(ch, ch) for ch in x))
     sys.exit(0)
@@ -373,7 +400,7 @@ def flatten(s, shell=False):
                 for word, strip, quoted in pending:
                     body, i = take_body(s, i, word, strip)
                     if code:
-                        parts.append(flatten(body, shell) + '\n')
+                        parts.append(BODY_OPEN + '\n' + flatten(body, shell) + '\n' + GRP_CLOSE + '\n')
                     elif not quoted:
                         expand(body, extra, '$`\\', '\n', shell)   # 데이터 본문 — 치환 안쪽만 절로 남는다
                 pending = []
@@ -383,7 +410,7 @@ def flatten(s, shell=False):
         parts.append(c)
         word_start = c in ' \t;|&()<>'
         i += 1
-    return ''.join(parts) + ''.join('\n' + x for x in extra)
+    return ''.join(parts) + ''.join('\n' + SUB_OPEN + '\n' + x + '\n' + GRP_CLOSE for x in extra)
 
 
 RESERVED = {'if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'while', 'until', 'for', 'select',
@@ -410,6 +437,19 @@ MASKED_RE = '[' + ''.join(MASK.values()) + ']'
 # 산술 명령 · 복합 대입 =( · 중괄호 전개 · glob * ? [ (명령 이름을 펼쳐 만들거나 이름을 이어 붙이고, [ 는 첨자 산술) · IFS(단어 분리)
 DISTRUST_RE = re.compile(r"'|\\\$|`|<\(|>\(|<<|\(\(|=\(|(?<!\$)\{|[*?\[]|(?<![\w$])IFS(?!\w)")
 PUNCT_ONLY = re.compile(r'^[<>&|;()]+$')
+WHY = []                                # 미해석 사유 — 차단 문구에 찍는다(출력 '__WHY__ 사유' 줄)
+DISTRUST_NAME = [("'", '작은따옴표'), ('\\$', '\\$'), ('`', '백틱'), ('<(', '프로세스 치환'), ('>(', '프로세스 치환'),
+                 ('<<', 'heredoc'), ('((', '산술 명령'), ('=(', '배열 대입'), ('{', '중괄호'), ('IFS', 'IFS')]
+
+
+def why(text):
+    if text not in WHY:
+        WHY.append(text)
+
+
+def distrust(text):
+    why('변수 불신 — ' + text)
+    return {}
 
 
 def literal_vars(cmd, toks):
@@ -422,8 +462,10 @@ def literal_vars(cmd, toks):
       원문과 역슬래시 · 큰따옴표를 지운 원문 양쪽에서 그 이름이 단어로 나오는 곳이 대입 1곳뿐이다
       (read N · x=N · R=N nameref · 재대입 · N+= · 역슬래시 · 빈 따옴표 이어 붙이기를 거른다)."""
     try:
-        if DISTRUST_RE.search(cmd):
-            return {}
+        m = DISTRUST_RE.search(cmd)
+        if m:
+            g = m.group(0)
+            return distrust('명령에 ' + next((n for k, n in DISTRUST_NAME if g.startswith(k)), 'glob 글자(* ? [)') + ' 포함')
         cand = {}
         depth = 0
         at_cmd = True
@@ -443,9 +485,9 @@ def literal_vars(cmd, toks):
                                                       or toks[i + 1] in INREDIR):
                 continue                 # fd 지정자(0< 3> 2>&1)
             if PUNCT_ONLY.match(t):
-                return {}                # 모르는 연산자(<> 등) — 명령 자리 추적을 믿을 수 없다
+                return distrust('모르는 연산자 ' + t)   # <> 등 — 명령 자리 추적을 믿을 수 없다
             if t.startswith('-v') and 'printf' in toks:
-                return {}
+                return distrust('printf -v')
             m = ASSIGN_RE.match(t)
             if at_cmd and not m and PREFIX_RE.match(t):
                 continue                 # X+=1 도 env-prefix — 다음 토큰이 명령 이름이다
@@ -463,15 +505,19 @@ def literal_vars(cmd, toks):
                     cand[name] = (val, i)
                 continue                 # 대입 뒤도 명령 자리(env-prefix)
             if at_cmd and (t in RESERVED or t in ('time', 'coproc') or (t in BUILTINS and t not in SAFE_BUILTINS)):
-                return {}
+                return distrust('명령 자리에 ' + t + ' (예약어 · 변수를 바꿀 수 있는 builtin)')
             at_cmd = False
         bare = re.sub(r'[\\"]', '', cmd)     # N\1 · N""1 은 셸이 N1 로 읽는다(eval 재해석 · 이어 붙이기)
         lv = {k: v for k, v in cand.items()
               if all(len(re.findall(r'(?<![\w$])(?<!\$\{)' + k + r'(?!\w)', s)) == 1 for s in (cmd, bare))}
         rest = VARREF_RE.sub(lambda m: '' if (m.group(1) or m.group(2)) in lv else m.group(0), cmd)
-        return {} if '$' in rest else lv
+        if '$' in rest:
+            left = sorted({m.group(1) or m.group(2) for m in VARREF_RE.finditer(rest)})
+            return distrust(('변수 ' + ' · '.join(left) if left else '$ 전개') + ' 가 같은 명령 안 단독 리터럴 절대경로 대입이 아니다'
+                            '(상대값 · 재대입 · 조건부 대입 · 대입 없음)')
+        return lv
     except Exception:
-        return {}
+        return distrust('판정 중 예외')
 
 
 def sed_inplace(toks, j):
@@ -541,8 +587,15 @@ def main():
     unres = False
     skip = False
     targets = []
-    cd_base = None                      # `cd 절대경로 &&` 가 확정한 기준 디렉토리
+    cd_base = None                      # 실재 디렉토리로 확정한 cd 기준 (None = 원래 cwd)
     cd_lost = False                     # 위치를 알 수 없는 cd 이후
+    cd_total = 0                        # 지금까지 본 cd 수 (명령 치환 시작 위치 판정)
+    list_cd = False                     # 이 and-or 목록 안에 cd 가 있었다
+    cond = False                        # 지금 명령이 && · || 뒤(조건부 실행)다
+    cond_cd = False                     # 조건부 cd · 실재 미확인 cd 가 있었다 — 목록이 끝나면(;) 위치 미상
+    elem_cd = False                     # 이 파이프 원소 안에 cd 가 있었다
+    sure = True                         # 이 목록에서 지금까지 실패할 수 있는 명령이 없었다(실재 확인된 cd 만)
+    stack = []                          # ( · 표지 그룹 진입 때의 위치 · 목록 상태
     sed_files = set()                   # sed -i 가 고치는 파일 토큰 위치
 
     def add_target(t, pos):
@@ -553,10 +606,14 @@ def main():
                 return v[0] if v and v[1] < pos else m.group(0)   # 대입보다 앞선 사용은 그대로 둔다
             t = VARREF_RE.sub(sub, t)
         if is_abs(t) or '$' in t:
+            if '$' in t:
+                why('변수가 든 대상 ' + t + ' — ' + ('같은 명령 안 단독 리터럴 절대경로 대입으로 풀리지 않는다' if not WHY
+                                                  else '위 불신 사유로 풀지 않는다'))
             targets.append(t)
         elif cd_base is not None:
             targets.append(cd_base.rstrip('/') + '/' + t)
         elif cd_lost:
+            why('위치를 모르는 cd(변수 · 없는 디렉토리 · 조건부 · 파이프 · 백그라운드 · pushd) 뒤 상대경로 ' + t)
             unres = True
         else:
             targets.append(t)
@@ -584,30 +641,75 @@ def main():
             else:
                 unres = True            # 끝에 붙은 리다이렉트 — 대상 미상
             continue
-        if t in OPS:
+        if t in OPS or t in (SUB_OPEN, BODY_OPEN, GRP_CLOSE):
             if need_tgt:
                 unres = True            # MUT 절이 대상 0개로 끝남(rm -f 만 등)
             at_cmd = True
             cur_mut = False
             need_tgt = False
-            if t != '&&':
-                cd_base = None
-                cd_lost = False
+            if t in ('(', SUB_OPEN, BODY_OPEN):
+                stack.append((t, cd_base, cd_lost, cd_total, list_cd, cond, cond_cd, elem_cd, sure))
+                if t == SUB_OPEN:       # 치환은 끝에 모여 붙는다 — 앞선 cd 가 있으면 어디서 돌지 모른다
+                    cd_base, cd_lost = None, bool(cd_total)
+                list_cd = cond = cond_cd = elem_cd = False
+                sure = True
+            elif t in (')', GRP_CLOSE):
+                if stack:
+                    k, b0, l0, n0, list_cd, cond, cond_cd, elem_cd, sure = stack.pop()
+                    sure = False        # 그룹은 실패할 수 있다
+                    if k == BODY_OPEN and cd_total > n0:
+                        cd_base, cd_lost = None, True   # 셸 본문(source 등)의 cd 는 밖에 남을 수 있다
+                    else:
+                        cd_base, cd_lost = b0, l0       # 서브셸 · 치환 안의 cd 는 밖에 남지 않는다
+                else:
+                    cd_base, cd_lost = None, True
+            elif t in ('|', '|&'):
+                if elem_cd:
+                    cd_base, cd_lost = None, True
+                elem_cd = False
+            elif t == '&&':
+                cond, elem_cd = True, False
+            elif t == '||':
+                if list_cd:
+                    cd_base, cd_lost = None, True
+                cond, elem_cd = True, False
+            else:                       # ; (줄바꿈 포함) · &
+                if (t == ';' and cond_cd) or (t == '&' and list_cd):
+                    cd_base, cd_lost = None, True
+                list_cd = cond = cond_cd = elem_cd = False
+                sure = True
             continue
         if at_cmd:
             if re.match(r'^\w+\+?=', t):     # X=1 · X+=1 env-prefix
                 continue
-            if t == 'cd':
+            if t not in ('cd', 'pushd', 'popd'):
+                sure = False            # cd 밖 명령은 실패할 수 있다 — 그 뒤 && cd 는 조건부다
+            if t in ('cd', 'pushd', 'popd'):
                 j = i + 1
                 while j < len(toks) and toks[j].startswith('-') and toks[j] != '-':
                     j += 1
-                arg = toks[j] if j < len(toks) else ''
-                chained = j + 1 < len(toks) and toks[j + 1] == '&&'
-                if chained and '$' not in arg and (is_abs(arg) or (cd_base is not None and arg and arg != '-')):
-                    cd_base = arg if is_abs(arg) else cd_base.rstrip('/') + '/' + arg
+                arg = toks[j] if j < len(toks) and toks[j] not in OPS else ''
+                new = None
+                if t == 'cd' and arg and '$' not in arg and not re.search(MASKED_RE, arg):
+                    if is_abs(arg):
+                        new = arg
+                    elif cd_base is not None and arg != '-':
+                        new = cd_base.rstrip('/') + '/' + arg
+                if new is not None:
+                    # `&&` 뒤 명령은 cd 가 성공했을 때만 돈다 — 목록 안에서는 실재 확인 없이 기준이다.
+                    # 목록 밖(; · 줄바꿈 뒤)까지 남기려면 실재해야 한다(실패한 cd 면 뒤 명령이 원래 cwd 에서 돈다).
+                    # 실재 확인을 못 하는 꼴(MSYS 마운트 /tmp 등)은 목록 안에서만 쓴다
+                    if cond and not sure:
+                        cond_cd = True  # 앞 명령이 실패하면 이 cd 는 안 돈다 — 목록 밖에선 위치 미상
+                    cd_base, cd_lost = new, False
+                    if not real_dir(new):
+                        cond_cd = True
+                        sure = False
                 else:
-                    cd_base = None
-                    cd_lost = True
+                    cd_base, cd_lost = None, True
+                    sure = False
+                cd_total += 1
+                list_cd = elem_cd = True
                 at_cmd = False
                 continue
             if t in MUT:

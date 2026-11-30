@@ -165,7 +165,9 @@ case "$TOOL_NAME" in
     # 경로를 알 수 없는 대상(__UNRESOLVED__ · $VAR · 명령 치환)이나 대상 0개면 남은 대상 확인을 마친 뒤 cwd 로 판정한다.
     # `..` 대상은 경로를 알 수 있다 — 면제(경로 패턴 · #10)는 안 주고 실제 디렉토리로 풀어 판정한다.
     # 그 밖에 전부 면제 · git 작업 트리 밖이면 통과.
-    _wt_unres=0; _wt_fallback=0
+    _wt_unres=0; _wt_fallback=0; _wt_why=""
+    _wt_why=$(printf '%s\n' "$TARGETS" | sed -n 's/^__WHY__ //p')
+    TARGETS=$(printf '%s\n' "$TARGETS" | grep -v '^__WHY__ ')
     [ -z "$TARGETS" ] && _wt_unres=1
     while IFS= read -r T; do
       [ -z "$T" ] && continue
@@ -211,7 +213,11 @@ if [ "${_wt_fallback:-0}" = 1 ]; then
   echo "              cwd: $FILE_PATH" >&2
   echo "              조치: 쓰기 목적지(> · >> · tee · cp/mv/rm 인자 · sed -i 파일)를 리터럴 절대경로로 적는다" >&2
   echo "                못 푸는 꼴: \$VAR · \$(…) · 백틱 · 같은 명령에 작은따옴표 · heredoc · { } · glob · read 가 있을 때의 변수 ·" >&2
-  echo "                           cd 뒤 상대경로(cd 가 && 로 이어지지 않으면) · 파일 인자 없는 sed -i" >&2
+  echo "                           위치를 모르는 cd(변수 · 없는 디렉토리 · 조건부) 뒤 상대경로 · 파일 인자 없는 sed -i" >&2
+  if [ -n "${_wt_why:-}" ]; then
+    echo "              이번 명령에서 걸린 것:" >&2
+    printf '%s\n' "$_wt_why" | head -6 | sed 's/^/                - /' >&2
+  fi
   echo "                목적지가 정말 추적 레포 안이면 아래 worktree 절차를 따른다" >&2
   echo "              worktree 절차:" >&2
   echo "                신규 작업 = git worktree add ~/.claude/worktrees/{sid}-{slug} -b wip/{sid}-{slug}" >&2
