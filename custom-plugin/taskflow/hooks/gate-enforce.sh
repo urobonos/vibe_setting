@@ -7,6 +7,7 @@ HARNESS_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../hooks/lib" 2>/dev/nul
 source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "gate-enforce" "enter" "pid=$$"
 source "$HARNESS_LIB/path-utils.sh" 2>/dev/null  # is_hard_code_file (plan-before 게이트)
 source "$(dirname "${BASH_SOURCE[0]}")/lib/code-loop-gate.sh" 2>/dev/null  # code_loop_gate (code-loop spec 판정)
+source "$(dirname "${BASH_SOURCE[0]}")/lib/think-measure-gate.sh" 2>/dev/null  # think_measure_target (measure run 측정 트리 판정)
 # PreToolUse Hook: Gate 미통과 시 Edit/Write/MultiEdit 차단 + Agent 검증
 # Phase 3 Harness — v2 (비코드 경로 완화)
 #
@@ -229,6 +230,15 @@ if [[ "$TOOL_NAME" == "Edit" || "$TOOL_NAME" == "Write" || "$TOOL_NAME" == "Mult
         fi
       fi
       # REGISTRY 부재 = 판정 원재료 없음 → fail-open (통과)
+        # think-oneshot measure run — 요청서가 계획이고, 측정 트리는 매 run 새로 만드는 시험장이다.
+        # 환경변수는 포인터일 뿐이다. 판정 = run 폴더가 state/think-oneshot 아래 · STATE 가 running ·
+        # 요청서 MODE: measure · 대상이 그 요청서 MEASURE_DIR 이름의 측정 트리(worktrees/think-measure/<이름>/) 안.
+        # 측정 트리 밖(메인 트리 · 레인 worktree 포함)은 지금처럼 막는다.
+        if [ "$_plan_ok" -ne 1 ] && [ -n "${THINK_ONESHOT_RUN_DIR:-}" ] && think_measure_target "$THINK_ONESHOT_RUN_DIR" "$FILE_PATH"; then
+          _plan_ok=1
+          command -v log_event >/dev/null 2>&1 && log_event "gate-enforce" "pass" "reason=think-measure-tree"
+        fi
+
     fi
     # code-touched 마커 (backlog verify-e2e-check-doc-exempt) — hard-code(php/js/ts/py/sql) 파일이
     # 차단 없이 이 지점에 도달 = 이 세션이 실제 코드를 변경했다. doc-unified-check.sh 의 v_verify_e2e 가

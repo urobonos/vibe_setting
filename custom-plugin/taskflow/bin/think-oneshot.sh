@@ -708,7 +708,8 @@ cmd_run() {
   fi
   echo "--- $(date '+%T') 레인 $LANE run=$run mode=$MODE model=$MODEL effort=$EFFORT 상한=${TIMEOUT_MIN}분${RESV:+ 예약=$RESV}"
 
-  ( cd "$LWT" && THINK_ONESHOT_RUN_ID="$RUN_ID" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_RUN_CTL="$run/claude" claude_with_timeout "$TIMEOUT_MIN" "$run/claude.log" \
+  # THINK_ONESHOT_RUN_DIR = gate-enforce 가 measure 측정 트리 쓰기를 계획 있음으로 볼 때 확인하러 가는 run 폴더 (hooks/lib/think-measure-gate.sh)
+  ( cd "$LWT" && THINK_ONESHOT_RUN_ID="$RUN_ID" THINK_ONESHOT_RUN_DIR="$run" CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_RUN_CTL="$run/claude" claude_with_timeout "$TIMEOUT_MIN" "$run/claude.log" \
       -p --model "$MODEL" --effort "$EFFORT" --strict-mcp-config --disable-slash-commands \
       --permission-mode "$PERM" --output-format json "${adds[@]}" \
       --allowed-tools Read,Glob,Grep,Edit,Write,Bash < "$run/prompt.md" ) &
