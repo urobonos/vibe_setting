@@ -59,6 +59,21 @@ echo "== 6. target 이 git 밖 → 통과 (기존 동작 보존) =="
 mkdir -p "$TMP/plain"
 check "git 밖" 0 "$(run_hook "$B" "$TMP/plain/x.txt")"
 
+# Bash cp 의 glob 인자 — MSYS 는 glob 든 인자를 Windows 경로로 바꾸지 않아 check-ignore 가 rc 128 로 실패하던 꼴
+run_bash() { # $1 cwd  $2 command
+  python -c 'import json,sys; print(json.dumps({"session_id":"wtig-1","tool_name":"Bash","cwd":sys.argv[1],"tool_input":{"command":sys.argv[2]}}))' "$1" "$2" \
+  | (cd "$1" && bash "$HOOK") > "$TMP/o.txt" 2>&1
+  echo $?
+}
+printf 'x\n' > "$A/state/pre-a.txt"; printf 'x\n' > "$A/state/pre-b.txt"
+echo "== 7. ignored 디렉토리의 glob 원본 → 면제 (* ? [] 세 꼴) =="
+check "glob * 원본" 0 "$(run_bash "$B" "cp -n $A/state/pre-* $TMP/plain/")"
+check "glob ? 원본" 0 "$(run_bash "$B" "cp -n $A/state/pre-?.txt $TMP/plain/")"
+check "glob [] 원본" 0 "$(run_bash "$B" "cp -n $A/state/pre-[ab].txt $TMP/plain/")"
+echo "== 8. 추적 디렉토리의 glob 대상 → 여전히 차단 =="
+check "추적 glob 원본" 2 "$(run_bash "$B" "cp -n $A/src/tr* $TMP/plain/")"
+check "추적 glob 목적지" 2 "$(run_bash "$B" "rm -f $A/src/*.txt")"
+
 echo
 echo "===== PASS $pass / FAIL $fail ====="
 [ "$fail" -eq 0 ]

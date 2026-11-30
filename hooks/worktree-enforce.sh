@@ -107,6 +107,9 @@ _wt_target_blocks() {
   # #10: 대상의 실제 경로를 그 부모 디렉토리에서 묻는다 (디렉토리 대상은 자신이 아니라 부모 레포에서)
   if [ -d "$P" ]; then _wt_up "$r"; ig="$_WT_ND"; rp="$r"
   else ig="$r"; case "$P" in "$d"/*) rp="$r/${P#"$d"/}" ;; *) rp="$r/${P##*/}" ;; esac; fi
+  # MSYS 는 glob 문자(* ? [)가 든 인자를 Windows 경로로 바꾸지 않는다 — `/c/…` 그대로 받은 git 은 rc 128 로 끝나
+  #   ignored 대상이 비면제로 떨어진다. 실제 디렉토리 부분만 바꾼다(cygpath 는 경로 속 * 를 지운다)
+  case "$rp" in *[*?[]*) command -v cygpath >/dev/null 2>&1 && rp="$(cygpath -m "$r")${rp#"$r"}" ;; esac
   [ -d "$ig" ] && git -C "$ig" check-ignore -q -- "$rp" 2>/dev/null && return 1
   return 0
 }
