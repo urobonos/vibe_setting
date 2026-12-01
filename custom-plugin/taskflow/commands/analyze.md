@@ -86,11 +86,11 @@ Status: Analysis Complete
 
 ## 직병렬 실행 지침
 
-**원칙:** 할당된 하위 태스크는 의존성을 먼저 판단 → 독립 태스크는 단일 응답 내 병렬(multi tool_use / Agent spawn), 의존 태스크는 직렬. 동일 파일 mutation·순서 의존 시 직렬 fallback (race 방지). 강제 병렬 modifier = `/taskflow:parallel`.
+**원칙:** 할당된 하위 태스크는 의존성을 먼저 판단 → 독립 태스크는 단일 응답 내 병렬(multi tool_use / Agent spawn), 의존 태스크는 직렬. 동일 파일 mutation·순서 의존 시 직렬 fallback (race 방지).
 
 | 태스크 | 직렬·병렬 | 방법 |
 |--------|----------|-----|
-| ③ 내부: 다파일·다관점 분석 | **병렬 가능** | 여러 파일 Read 단일 응답 묶음 / 관점별(보안·성능·구조) Explore Agent 동시 spawn. 다모듈 = `/taskflow:parallel /taskflow:analyze` |
+| ③ 내부: 다파일·다관점 분석 | **병렬 가능** | 여러 파일 Read 단일 응답 묶음 / 관점별(보안·성능·구조) Explore Agent 동시 spawn |
 | ① → ② → ③ 골격 | **직렬** | 문서 식별 → 골격 prepend → 섹션 채움 (이전 단계 출력에 의존) |
 
 ## 자연어 trigger (task-docs 기존 호환)

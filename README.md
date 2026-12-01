@@ -79,7 +79,6 @@
 - `/taskflow:load` / `/taskflow:save` — 재개 / 마감 저장 (`save now` = 판정 생략 즉시 이동), `#tag` 배타 claim 포함
 - `/taskflow:auto` — 묶음 승인 자동 진행 + 외부 참조 문서 QA 게이트(fail-closed)
 - `/taskflow:ps` — 세션 sid 매핑 + REGISTRY/lock orphan 분류·정리 (`cleanup`/`kill` 모드)
-- `/taskflow:parallel` — Modifier. `/taskflow:parallel /{인자}` 로 단일 응답 내 Agent spawn 강제 병렬화
 
 ---
 

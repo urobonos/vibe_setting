@@ -11,7 +11,7 @@
   - **⚠️ Status 는 반드시 단독 라인** — hook 정규식이 `^Status:[[:space:]]*Done[[:space:]]*$` **완전일치**라 `Status: Done — {요약}` 처럼 뒤에 설명·구분자(`—`/`-`)를 붙이면 **매칭 실패 → 자동 이동 안 됨**(조용히 실패, 경고 없음). 요약이 필요하면 **직전 줄에 인용문**(`> 완료 요약: …`)으로 분리하고 `Status: Done` 은 단독으로 둔다. (`상태: 완료` 도 동일 규칙.)
 - 이동 후 `tasks/.../{yyyy-mm-dd}-{작업명}-unified.md` 로 영구 보존.
 - **`ISS:` = 다세션 선착순 claim 축 (2026-09-16~):** 이 세션이 **고치는** 번호만 적는다 — 참조·대조용으로 언급하는 번호는 적지 않는다. ISS 작업이 아니면 `없음` (빈 칸 금지 — "안 정했다" 와 "해당 없다" 가 구분되지 않는다). 같은 번호를 두 세션이 적으면 REGISTRY `started` 가 이른 쪽이 우선권을 갖고 후착에는 경고가 주입된다(비차단 — 건너뛸지는 본체가 정한다). **필드가 없으면 claim 0건으로 fail-open** 이라 기존 문서는 손대지 않아도 그대로 돈다. 판정·경고 = `hooks/lib/iss-claim.sh` + `hooks/iss-claim-guard.sh` SSOT.
-- **Status 단일 축 (단계별 필드 신설 금지):** `초안` → `Analysis Complete`(analyze) → `Plan Complete`(plan) → `In Progress`(execute) → `NeedsDecision`(판단 대기) → `Done`. 단계마다 별도 필드를 두지 않고 **한 라인을 덮어쓴다** — 두 벌이면 한쪽만 갱신될 때 tick 이 멈추거나 중복 claim 한다. 부착 주체·소비처 = `custom-plugin/taskflow/commands/{analyze,plan,tick}.md`, 파싱 = `hooks/lib/working-scan.sh`. step 평면 파일은 **별도 축**(`상태:` Pending→In Progress→ReadyToMerge→Done, SSOT = `plan.md` §"step 파일 양식").
+- **Status 단일 축 (단계별 필드 신설 금지):** `초안` → `Analysis Complete`(analyze) → `Plan Complete`(plan) → `In Progress`(execute) → `NeedsDecision`(판단 대기) → `Done`. 단계마다 별도 필드를 두지 않고 **한 라인을 덮어쓴다** — 두 벌이면 한쪽만 갱신될 때 단계 판정이 갈린다. 부착 주체·소비처 = `custom-plugin/taskflow/commands/{analyze,plan}.md`, 파싱 = `hooks/lib/working-scan.sh`. step 평면 파일은 **별도 축**(`상태:` Pending→In Progress→ReadyToMerge→Done, SSOT = `plan.md` §"step 파일 양식").
 
 ## 템플릿
 
@@ -414,7 +414,7 @@ ISS: {이 세션이 고치는 번호 — 예: ISS-137 ISS-162} | 없음
 Status: {초안 | Analysis Complete | Plan Complete | In Progress | NeedsDecision | Done}
 ```
 
-> **Status 라인은 문서 전체에 단 1개다** (2026-07-28 교정). 이전 템플릿은 `Status: Plan Complete` 와 `Status: Done` 을 **두 줄로 나란히** 실어 단계 전이를 예시했는데, 골격을 그대로 prepend 하는 사용 방식(§규칙) 상 두 줄이 함께 복사됐다. 여기에 작성자가 헤더 Status 를 따로 채우면서 **한 파일에 Status 가 2~3줄 생기는 drift 가 87건 누적**됐다 (`tasks/` 전수 실측, 2026-07-28 정정). `working-scan.sh` 는 첫 줄만 파싱하므로 어느 줄이 남았느냐로 tick·control 판정이 갈렸다. 단계 전이는 **줄을 추가하지 말고 그 한 줄을 덮어쓴다** (§규칙 "Status 단일 축").
+> **Status 라인은 문서 전체에 단 1개다** (2026-07-28 교정). 이전 템플릿은 `Status: Plan Complete` 와 `Status: Done` 을 **두 줄로 나란히** 실어 단계 전이를 예시했는데, 골격을 그대로 prepend 하는 사용 방식(§규칙) 상 두 줄이 함께 복사됐다. 여기에 작성자가 헤더 Status 를 따로 채우면서 **한 파일에 Status 가 2~3줄 생기는 drift 가 87건 누적**됐다 (`tasks/` 전수 실측, 2026-07-28 정정). `working-scan.sh` 는 첫 줄만 파싱하므로 어느 줄이 남았느냐로 단계 판정이 갈렸다. 단계 전이는 **줄을 추가하지 말고 그 한 줄을 덮어쓴다** (§규칙 "Status 단일 축").
 >
 > **`Status: Done` 은 단독 라인이어야 한다** — 자동 이동 hook 이 완전일치라 `Status: Done — 요약` 형태는 탈락한다(§규칙 참조). 요약은 직전 인용문(`> 완료 요약: …`)으로 분리한다.
 

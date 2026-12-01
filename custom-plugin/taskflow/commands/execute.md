@@ -90,7 +90,7 @@ FINDINGS:
 
 - 순서: ③ Self-Critique → ③.5 QA(활성 시) → ④ `Status: Done` 최후 write.
 - **강제 = doc-template-guard 가 'QA 행(PASS / FAIL / 해당 없음) 존재'를 검사**(아래 §강제 hook). 단 hook 은 QA *행*(artifact)만 강제하지 QA *실행*을 강제하지 못한다 — **침묵 skip 차단 수준**이며 '게이트'가 아니다. working/ 자동 이동 경로는 mv 라 hook 미발동(아래 known-limitations).
-- **known-limitations (1줄):** (1) /taskflow:execute·/taskflow:auto 이 subagent 컨텍스트(`/taskflow:parallel`·팀 handoff)로 돌면 QA subagent 중첩 spawn 불가 → 메인 인라인 검토로 폴백. (2) /taskflow:auto QA-fix 재진입은 self-critique 5회 한도 공유(QA green 전 조기 종료 가능 — USER-DECISION 안전 종료). (3) FAIL 이 '계획이 외부 문서와 어긋남'=/taskflow:plan 재진입(재설계), '구현 누락'=/taskflow:execute 재진입. (4) working/→tasks/ 자동 이동은 mv 라 doc-template-guard 미발동 — QA 행 강제는 tasks/ 직접 편집 시에만 발동(자동 이동 케이스는 규율 의존, 정직히 명시).
+- **known-limitations (1줄):** (1) /taskflow:execute·/taskflow:auto 이 subagent 컨텍스트(팀 handoff 등)로 돌면 QA subagent 중첩 spawn 불가 → 메인 인라인 검토로 폴백. (2) /taskflow:auto QA-fix 재진입은 self-critique 5회 한도 공유(QA green 전 조기 종료 가능 — USER-DECISION 안전 종료). (3) FAIL 이 '계획이 외부 문서와 어긋남'=/taskflow:plan 재진입(재설계), '구현 누락'=/taskflow:execute 재진입. (4) working/→tasks/ 자동 이동은 mv 라 doc-template-guard 미발동 — QA 행 강제는 tasks/ 직접 편집 시에만 발동(자동 이동 케이스는 규율 의존, 정직히 명시).
 
 ### 코드 변경 = verify + review 필수 체인 (2026-07-08)
 
@@ -188,12 +188,12 @@ step 소비 중 "사용자가 결정해야 할 것 같다"고 느끼는 지점�
 
 ## 직병렬 실행 지침
 
-**원칙:** step 순차 소비는 의존 순서 **직렬 필수**. 단 동일 의존 레벨의 독립 step(상호 의존 없음)은 단일 응답 내 병렬 가능. 한 step 내부의 독립 파일 변경도 병렬 가능. 동일 파일 mutation·순서 의존 = 직렬 fallback (race 가드). 강제 병렬 modifier = `/taskflow:parallel`.
+**원칙:** step 순차 소비는 의존 순서 **직렬 필수**. 단 동일 의존 레벨의 독립 step(상호 의존 없음)은 단일 응답 내 병렬 가능. 한 step 내부의 독립 파일 변경도 병렬 가능. 동일 파일 mutation·순서 의존 = 직렬 fallback (race 가드).
 
 | 태스크 | 직렬·병렬 | 방법 |
 |--------|----------|-----|
 | step 간 (의존 있음) | **직렬 필수** | 선행 step `Done` 후 후행 step 진입 |
-| step 간 (동일 레벨, 의존 없음) | **조건부 병렬** | 상호 의존 없는 step 병렬 소비. 다모듈 = `/taskflow:parallel /taskflow:execute` |
+| step 간 (동일 레벨, 의존 없음) | **조건부 병렬** | 상호 의존 없는 step 병렬 소비 |
 | step 내부: 의존 없는 독립 파일 | **조건부 병렬** | 병렬 Edit / Agent spawn. **동일 파일·순서 의존 = 직렬 fallback** |
 | ① → ② → ③ → ③.5 → ④ 골격 | **직렬 필수** | 계획 확인 → step 소비 → §실행 기록 → QA 게이트(조건부) → Status 판정 |
 
@@ -295,7 +295,6 @@ Status: Done   (시작 라인)
 | `/taskflow:code` | **문서·claim·상태 전이 없이** 지금 이 요청에 개발·리뷰 루프 1회 |
 | `/taskflow:code-loop` | 같은 루프를 스텝 1개 = 프로세스 1개로 무인 반복 — 메인 세션은 `RESULT.md` 하나만 흡수 |
 | `/taskflow:auto` | 묶음 승인 모드 — 잔여 액션·인자 작업 자동 진행 |
-| `/taskflow:parallel` | 뒤에 오는 슬래시의 Agent spawn 강제 병렬화 |
 | `/taskflow:debate`(16 Agent) | 의견 갈림 / 결정 권고 |
 | `/taskflow:ps` | 세션·REGISTRY orphan 조회·정리 |
 
