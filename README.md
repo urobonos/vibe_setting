@@ -62,7 +62,7 @@
 
 - **등급 압축:** S = 분석 → 실행 → 회고 / M = 분석 → 계획 → 실행 → 검증 → 회고 / L = 8단계 전체
 - 자연어 키워드 자동 매칭 동일 동작 ("분석해줘" → `/taskflow:analyze`, "검증/e2e" → `/taskflow:verify` …)
-- 의견이 갈리면 어느 단계에서나 `/taskflow:debate`(16 Agent) 또는 `/taskflow:suggest`(경량 단일 권고) 삽입
+- 의견이 갈리면 어느 단계에서나 `/taskflow:debate`(16 Agent) 삽입
 
 ### 축 2. 무인 루프 (생산 ↔ 소비)
 
@@ -84,7 +84,6 @@
 - `/taskflow:auto` — 묶음 승인 자동 진행 + 외부 참조 문서 QA 게이트(fail-closed)
 - `/taskflow:ps` — 세션 sid 매핑 + REGISTRY/lock orphan 분류·정리 (`cleanup`/`kill` 모드)
 - `/taskflow:parallel` — Modifier. `/taskflow:parallel /{인자}` 로 단일 응답 내 Agent spawn 강제 병렬화
-- `/taskflow:research` — 질문 분해 → 주제별 Agent 병렬 웹 검색 → 인용 포함 보고서를 `output/research/` 저장
 
 ---
 

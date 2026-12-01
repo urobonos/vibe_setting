@@ -366,7 +366,6 @@ tick 은 이 게이트에 **관여하지 않는다** — step 을 ReadyToMerge �
 | **적대적 검증 red-team** | 클린 판정 반증 전담 — 반환 `BROKEN`/`UPHELD` · 공격면 5축(대조 기준의 틈) · **재현 없으면 지적 아님** · Edit/Write 부재 · `model: opus` | **`agents/adversary.md`** |
 | **반려 생산** | 리뷰 지적 → `Pending` 복귀 + 반려 블록 append | **`custom-plugin/taskflow/commands/watch.md`** (§"반려 — Pending 복귀") |
 | 반려 블록 형식 | `^#+ 반려 [0-9]+회` 블록 안 `- [ ]` 카운트 (tick·watch 공용) | `hooks/lib/working-scan.sh::working_rejections` |
-| **결함 공급원** | 사이트 순회로 티켓을 **발행**만 하고 정지 — tick 은 그 티켓을 소비하는 쪽이다 (역방향 의존 없음) | `custom-plugin/taskflow/commands/sweep.md` |
 
 ## 호출 예
 
