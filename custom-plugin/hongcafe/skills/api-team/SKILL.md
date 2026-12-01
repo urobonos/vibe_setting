@@ -10,7 +10,7 @@ triggers:
   - "/api-team"
 version: 2.0.2
 user-invocable: true
-depends_on: [orchestration, php8, mysql8, aws, security-audit, task-docs]
+depends_on: [orchestration, backend:php8, backend:mysql8, aws, security-audit, task-docs]
 conflicts_with: []
 min_claude_md_version: "4.0"
 ---

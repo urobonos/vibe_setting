@@ -1,5 +1,5 @@
 ---
-description: 개발자·리뷰어 모델 전환 — code-loop 와 Agent spawn 이 같이 따르는 에이전트 정의의 model: 을 한 번에 바꾼다. 인자 없으면 현재 값 표시
+description: "개발자·리뷰어 모델 전환 — code-loop 와 Agent spawn 이 같이 따르는 에이전트 정의의 model: 을 한 번에 바꾼다. 인자 없으면 현재 값 표시"
 allowed-tools: Bash
 argument-hint: "[dev=opus|sonnet|haiku] [rev=opus|sonnet|haiku]  # 생략 = 현재 값 표시"
 ---

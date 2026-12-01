@@ -20,7 +20,7 @@ triggers:
   - "/prod-debug"
 version: 1.0.0
 user-invocable: true
-depends_on: [aws, security-audit, php8]
+depends_on: [aws, security-audit, backend:php8]
 conflicts_with: []
 min_claude_md_version: "4.0"
 ---

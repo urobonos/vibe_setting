@@ -22,7 +22,7 @@ triggers:
   - "tb_feature_flags"
 version: 1.0.0
 user-invocable: false
-depends_on: [php8]
+depends_on: [backend:php8]
 conflicts_with: []
 min_claude_md_version: "4.0"
 ---

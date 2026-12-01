@@ -30,7 +30,7 @@ triggers:
   - "/query-tuning"
 version: 1.0.0
 user-invocable: true
-depends_on: [mysql8, prod-debug, task-docs]
+depends_on: [mysql8, hongcafe:prod-debug, task-docs]
 conflicts_with: []
 min_claude_md_version: "4.0"
 ---

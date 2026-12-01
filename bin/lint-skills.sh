@@ -153,6 +153,8 @@ echo "$CLAUDE_MD_VERSION" | grep -qE '^[0-9]+\.[0-9]+$' && CLAUDE_MD_VERSION="${
 skill_ref_exists() {
   local ref="$1"
   echo "$ALL_SKILLS" | grep -qx "$ref" && return 0
+  # --skills-dir 로 플러그인 폴더를 지정해도 글로벌 스킬 참조(security-audit 등)는 풀려야 한다
+  [ -f "${HOME}/.claude/skills/${ref}/SKILL.md" ] && return 0
   case "$ref" in
     *:*)
       [ -f "$PLUGINS_DIR/${ref%%:*}/skills/${ref##*:}/SKILL.md" ] && return 0

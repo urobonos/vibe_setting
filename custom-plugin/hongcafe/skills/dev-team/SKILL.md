@@ -22,7 +22,7 @@ triggers:
   - "/dev-team"
 version: 1.0.3
 user-invocable: true
-depends_on: [orchestration, php8, mysql8, aws, security-audit, task-docs, global-context]
+depends_on: [orchestration, backend:php8, backend:mysql8, aws, security-audit, task-docs, global-context]
 conflicts_with: [api-team]
 min_claude_md_version: "4.0"
 ---

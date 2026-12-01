@@ -1,5 +1,5 @@
 ---
-description: 실행 단계 진입 — §계획 step 인덱스를 step-01부터 순차 소비 + step별 상태 마킹 + working/ §실행 채움 + Self-Critique + QA 게이트(외부 참조 문서 존재 시 — 변경분 ↔ 문서 대조 단일 subagent, fail-closed) + Status 판정. Status: Done + ## Self-Critique 동시 시 working-lifecycle.sh 자동 발동 → tasks/ 이동 (unified + steps/ 분배).
+description: "실행 단계 진입 — §계획 step 인덱스를 step-01부터 순차 소비 + step별 상태 마킹 + working/ §실행 채움 + Self-Critique + QA 게이트(외부 참조 문서 존재 시 — 변경분 ↔ 문서 대조 단일 subagent, fail-closed) + Status 판정. Status: Done + ## Self-Critique 동시 시 working-lifecycle.sh 자동 발동 → tasks/ 이동 (unified + steps/ 분배)."
 allowed-tools: Bash, Edit, Write, MultiEdit, Read, Glob, Grep, Skill, Agent, PowerShell
 argument-hint: "[작업명]  # 생략 시 진행 중 working/ 문서 식별"
 ---

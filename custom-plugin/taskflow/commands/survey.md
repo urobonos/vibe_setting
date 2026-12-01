@@ -1,5 +1,5 @@
 ---
-description: 작업 메타분석 — 계획까지 완료된(Status: Plan Complete) 여러 작업을 가로질러 스캔 → 의존·worktree·파일충돌 기준으로 동시진행 그룹 + 우선진행 순위 도출 → working/ 에 메타분석 문서 신규 생성 + 기존 계획 문서에 권고 블록 append. 자립형 커맨드 (본체 스킬 없음). `/taskflow:analyze`(단일 작업)과 구분되는 다작업 메타분석 진입점.
+description: "작업 메타분석 — 계획까지 완료된(Status: Plan Complete) 여러 작업을 가로질러 스캔 → 의존·worktree·파일충돌 기준으로 동시진행 그룹 + 우선진행 순위 도출 → working/ 에 메타분석 문서 신규 생성 + 기존 계획 문서에 권고 블록 append. 자립형 커맨드 (본체 스킬 없음). `/taskflow:analyze`(단일 작업)과 구분되는 다작업 메타분석 진입점."
 allowed-tools: Bash, Read, Glob, Grep, Agent, Write, Edit, Skill
 argument-hint: "[product|all|작업명  # 생략 시 현재 cwd product 의 Plan Complete 전체]"
 ---

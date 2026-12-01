@@ -36,7 +36,7 @@ triggers:
   - "/sns-oauth"
 version: 1.0.0
 user-invocable: true
-depends_on: [security-audit, php8, mysql8, global-context, task-docs]
+depends_on: [security-audit, php8, mysql8, hongcafe:global-context, task-docs]
 conflicts_with: []
 min_claude_md_version: "4.0"
 ---
