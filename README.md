@@ -64,17 +64,14 @@
 - 자연어 키워드 자동 매칭 동일 동작 ("분석해줘" → `/taskflow:analyze`, "검증/e2e" → `/taskflow:verify` …)
 - 의견이 갈리면 어느 단계에서나 `/taskflow:debate`(16 Agent) 삽입
 
-### 축 2. 무인 루프 (생산 ↔ 소비)
+### 축 2. 분리 개발↔리뷰 루프
 
-문서로 분해된 step 을 사람 개입 없이 굴리는 축입니다. **생산**이 step 을 `ReadyToMerge` 까지 밀어올리고, **소비**가 대기 큐를 리뷰·정착시킵니다.
+개발한 쪽과 리뷰하는 쪽을 컨텍스트로 갈라 클린까지 굴리는 축입니다.
 
 | 슬래시 | 역할 |
 |--------|------|
-| `/taskflow:tick` | 1-iteration 러너 — cwd 무관 전체 스캔 → step 1건 claim → 개발 → **cold Agent 코드리뷰 루프(클린까지)** → verify → `Status: ReadyToMerge`. 머지·push 안 함 |
-| `/taskflow:tick-loop` | tick 을 **매번 새 프로세스**로 반복 기동 (컨텍스트 누적 0). detach 라 호출 세션 비블로킹. `N` 지정 시 슬롯 N개 병렬 |
-| `/taskflow:watch` | 감시 루프 — 스냅샷 대비 diff 로 **변경분만** 검증, `ReadyToMerge` 는 리뷰 후 머지 사다리(ff-only → 범위 cherry-pick → 개별)로 정착, 지적 시 `Pending` 복귀. 1시간+ 무진행 병목 해소 |
-| `/taskflow:control` | 대기 큐 대시보드 (read-only) — `ReadyToMerge` step + `NeedsDecision` task + 완료 게이트 상태 |
 | `/taskflow:code` | 분리 루프 1회 — `step-developer` 가 worktree 에서 구현, `cold-reviewer` 가 클린까지 판정. 짠 쪽과 본 쪽 분리가 값 |
+| `/taskflow:code-loop` | 같은 루프를 스텝 1개 = 프로세스 1개로 무인 반복 (`bin/code-loop.sh`). 메인 세션은 `RESULT.md` 하나만 흡수 |
 
 ### 문서·세션 관리
 
@@ -149,7 +146,7 @@
 | 에이전트 | 소속 | 역할 |
 |----------|------|------|
 | `taskflow:cold-reviewer` | taskflow | cold 코드리뷰어 — worktree 변경분을 기능 오류(경계값·예외 흐름·회귀·동시성) 우선 판정. **Edit/Write 도구 부재 = 코드 수정 기계적 차단** |
-| `taskflow:step-developer` | taskflow | tick 루프의 step 개발자 — 지정 worktree 안에서 해당 step 구현 + 리뷰 지적 수정. 문서·커밋은 안 함 |
+| `taskflow:step-developer` | taskflow | 분리 루프의 step 개발자 — 지정 worktree 안에서 해당 step 구현 + 리뷰 지적 수정. 문서·커밋은 안 함 |
 | `tools:git-collector` | tools | 인사평가용 git 커밋 통계 (기간 내 커밋 수·타입·테마) |
 | `tools:gantt-collector` | tools | 인사평가용 간트/WBS 달성률 실측 |
 | `tools:history-collector` | tools | 인사평가용 history.md 정량 완료 항목 추출 |
@@ -183,8 +180,8 @@
 | `gantt-progress.py` | 간트 진행률 실측·갱신 (경량 모드 = 재실측 불요) |
 | `aggregate-hook-stats.sh` | 훅 실행 통계 집계 |
 | `why-line-coverage.sh` | 룰 Why 문장 커버리지 측정 |
-| `tick-loop.sh` | tick 무인 루프 프로세스 러너 |
-| `docs-commit.sh` · `mirror-apidocs.sh` · `dev-stack.sh` | 문서 커밋 / api-docs 미러 / 개발 스택 기동 |
+| `code-loop.sh` | 분리 개발↔리뷰 무인 루프 프로세스 러너 |
+| `docs-commit.sh` · `mirror-apidocs.sh` | 문서 커밋 / api-docs 미러 |
 
 ---
 

@@ -195,7 +195,7 @@ frontmatter `triggers` 매칭 시 즉시 호출. 모호한 경우 한 줄 확인
 
 ### 조회계 send-command 자동 판정 (2026-07-29~)
 
-무인 `/taskflow:tick` 이 서버 조회로 검증을 완결할 수 있게, `send-command` 를 **조회계/변경계로 기계 판정**한다. 판정 주체는 Claude 가 아니라 `hooks/dangerous-ops-guard.sh` 다 — 산문 룰로 두면 판정자가 자기 자신이라 안전장치가 못 된다 (`grep x y` 와 `grep x y; rm -rf /` 는 같은 명령 형태로 들어온다).
+무인 루프(`/taskflow:code-loop`)가 서버 조회로 검증을 완결할 수 있게, `send-command` 를 **조회계/변경계로 기계 판정**한다. 판정 주체는 Claude 가 아니라 `hooks/dangerous-ops-guard.sh` 다 — 산문 룰로 두면 판정자가 자기 자신이라 안전장치가 못 된다 (`grep x y` 와 `grep x y; rm -rf /` 는 같은 명령 형태로 들어온다).
 
 - **조회계 판정 시** `[SSM-READONLY-OK]` 출력 → 사용자 승인 없이 Claude 직접 실행.
 - **그 외 전부** 기존 Checkpoint 경고 → 사용자 명시 승인 후 실행. **판정 불가도 여기로 (fail-closed).**

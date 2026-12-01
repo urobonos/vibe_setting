@@ -357,7 +357,7 @@ Status: Plan Complete
 
 ## 짝 슬래시
 
-앞 = `/taskflow:analyze`(또는 `/taskflow:draft`) / 뒤 = `/taskflow:execute`(유인) · `/taskflow:tick`(무인 — 여기서 분해한 step 을 소비). 전체 맵 = `execute.md` §"워크플로우 맵" SSOT.
+앞 = `/taskflow:analyze`(또는 `/taskflow:draft`) / 뒤 = `/taskflow:execute`. 전체 맵 = `execute.md` §"워크플로우 맵" SSOT.
 
 ## Changelog
 

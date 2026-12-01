@@ -98,7 +98,7 @@ Desktop.ini
 custom-plugin/tools/.token/
 custom-plugin/**/*.token
 
-# 무인 루프 런타임 상태 — jobs/{id}/ = 잡 상태·타임라인, state/ = watch·tick-loop·session lock 캐시.
+# 무인 루프 런타임 상태 — jobs/{id}/ = 잡 상태·타임라인, state/ = session lock 캐시.
 #   jobs/pins.json 은 설정이라 패턴에서 제외 (디렉토리만 무시).
 jobs/*/
 state/

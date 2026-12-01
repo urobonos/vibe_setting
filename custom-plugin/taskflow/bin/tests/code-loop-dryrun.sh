@@ -48,7 +48,7 @@ model: sonnet
 
 step-developer 본문 (dryrun dummy)
 AGENT
-for c in code code-loop watch; do
+for c in code code-loop; do
   echo "# $c (dryrun dummy)" > "$HOME/.claude/custom-plugin/taskflow/commands/$c.md"
 done
 

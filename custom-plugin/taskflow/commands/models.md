@@ -1,10 +1,10 @@
 ---
-description: 개발자·리뷰어 모델 전환 — code-loop 와 tick 이 같이 따르는 에이전트 정의의 model: 을 한 번에 바꾼다. 인자 없으면 현재 값 표시
+description: 개발자·리뷰어 모델 전환 — code-loop 와 Agent spawn 이 같이 따르는 에이전트 정의의 model: 을 한 번에 바꾼다. 인자 없으면 현재 값 표시
 allowed-tools: Bash
 argument-hint: "[dev=opus|sonnet|haiku] [rev=opus|sonnet|haiku]  # 생략 = 현재 값 표시"
 ---
 
-개발 루프의 모델 레벨을 바꾸는 단일 진입점이다. 역할별 모델은 에이전트 정의 frontmatter 의 `model:` 한 곳에만 있고, `custom-plugin/taskflow/bin/code-loop.sh` 와 `/taskflow:tick` 의 Agent spawn 이 모두 그 값을 읽는다. 그래서 여기서 바꾸면 두 경로가 함께 바뀐다.
+개발 루프의 모델 레벨을 바꾸는 단일 진입점이다. 역할별 모델은 에이전트 정의 frontmatter 의 `model:` 한 곳에만 있고, `custom-plugin/taskflow/bin/code-loop.sh` 와 Agent spawn 이 모두 그 값을 읽는다. 그래서 여기서 바꾸면 두 경로가 함께 바뀐다.
 
 ```bash
 bash ~/.claude/custom-plugin/taskflow/bin/set-models.sh $ARGUMENTS

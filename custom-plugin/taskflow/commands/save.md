@@ -60,9 +60,19 @@ git worktree list 2>/dev/null
 
 ## ③ 잔여 작업 기록 / 이동
 
-> **먼저 step ReadyToMerge / NeedsDecision 확인 (분기 C 우선):** task 의 step 파일에 `Status: ReadyToMerge`(=`/taskflow:tick` 이 올린 머지 준비 step)가 있거나 unified 가 `Status: NeedsDecision` 이면 분기 A(Done) 직행 금지 — 아래 **분기 C**(step 개별 머지 + 완료 게이트)로 처리한다. `NeedsDecision` 은 **Partial 로 덮지 말고 보존**(사용자 결정 대기, tick 이 결정 후 `In Progress` 복귀로 재개). **ReadyToMerge 는 step 단위 "머지 준비"이지 task "완료대기"가 아니다.**
+> **먼저 NeedsDecision 확인:** unified 가 `Status: NeedsDecision` 이면 분기 A(Done) 직행 금지 — **Partial 로 덮지 말고 보존**한다 (사용자 결정 대기. 결정 후 `In Progress` 로 복귀해 재개).
 
 ### 분기 A — 잔여 0건
+
+**완료 게이트 (step 분해 task 는 Done 부착 전 필수):**
+
+```bash
+source ~/.claude/hooks/lib/working-scan.sh
+working_gate_blockers "{product}" "{작업명}"
+```
+
+- **출력(미해결)이 1줄이라도 있으면 `Done` 차단** — 후속 step 미완(인덱스 `Pending`/`In Progress`) · `NeedsDecision` · 미체크박스 `- [ ]` · `## 잔여` 섹션 · verify/review FAIL. 부착하면 `working-lifecycle.sh` 가 tasks/ 로 이동시켜 후속 step 이 남은 채 종결된다. 목록 제시 후 해소 요청, working/ 유지.
+- blocker **0 줄** 일 때만 아래 `Status: Done` 을 부착한다.
 
 ```markdown
 Status: Done
@@ -110,7 +120,7 @@ OUT="${SRC_DIR}/$(date +%Y-%m-%d)-통합사이드이펙트.md"
 
 **같은 날 다른 task 가 완료되면 `## {작업명}` 섹션을 append 한다** — 날짜 단위 통합 문서라 파일을 새로 만들지 않는다.
 
-> **작성 주체는 `/taskflow:save` 다.** tick 은 task 를 `Done` 으로 올리지 않으므로(tick.md §"완료 게이트") 이 지점을 가질 수 없고, watch 도 step 까지만 본다. Done 판정을 내리는 곳이 유일하게 여기다.
+> **작성 주체는 `/taskflow:save` 다.** Done 판정을 내리는 곳이 유일하게 여기다.
 
 ### 분기 B — 잔여 ≥ 1건 (`/taskflow:load` 진입점)
 
@@ -135,26 +145,6 @@ Status: Partial
 
 → working/ 원본 유지 (이동 SKIP). 다음 세션에서 `/taskflow:load` 호출 → 잔여 항목 본문 표시 → 처리 후 다시 `/taskflow:save` 시 잔여 0건이면 자동 이동.
 
-### 분기 C — step ReadyToMerge → step 개별 머지 + 완료 게이트 (`/taskflow:tick` 산출)
-
-`/taskflow:tick` 이 무인으로 각 step 을 `Status: ReadyToMerge`(머지 준비)로 올려둔 task. **task 자체엔 ReadyToMerge Status 가 없다** — ReadyToMerge 는 step 단위다. 완료(Done)는 2단계:
-
-**① step 개별 머지 (사용자 승인)**
-- 각 step 파일 `## 머지 전 리뷰 포인트` 확인 후, `ReadyToMerge` step 을 feature 에 **개별 머지**. worktree = task 1개, **step별 커밋 단위**로 순차 머지 (`/git:merge`). 머지한 step 파일 `Status: ReadyToMerge` → `Status: Done`.
-- source = main/master 정착 금지 (PR 대체) · 정착 후 `git push` = 사용자 직접 (§4.3 (d)).
-
-**② 완료 게이트 (Done 이동 전 필수 검증)**
-
-```bash
-source ~/.claude/hooks/lib/working-scan.sh
-working_gate_blockers "{product}" "{작업명}"
-```
-
-- **출력(미해결)이 1줄이라도 있으면 `Done` 절대 차단** — 후속 step 미완/미머지(인덱스 `Pending`/`In Progress`) · `NeedsDecision` · 미체크박스 `- [ ]` · `## 잔여` 섹션 · verify/review FAIL. **이 경우 `Status: Done` 을 부착하지 않는다** — 부착하면 `working-lifecycle.sh` 가 자동으로 tasks/ 로 이동시켜 **후속 step 이 남은 채 종결되는 사고**가 난다. 목록 제시 후 해소 요청, working/ 유지.
-- blocker **0 줄 (= 전체 완료)** 일 때만 → unified `Status: Done` 부착 → `working-lifecycle.sh` tasks/ 이동 + 전파(history·summary·인덱스·REGISTRY·step 분배).
-
-> **ReadyToMerge 는 "완료대기"가 아니다** (step 머지 준비). task 완료는 **완료 게이트가 판정** — 잔여·미해결이 하나라도 있으면 넘어가지 않는다. tick 은 step 을 ReadyToMerge 로 올리는 데까지만 하고, 머지·게이트·Done 은 본 분기(사용자)가 담당한다.
-
 ### 즉시 이동 모드 (`save now` — 구 done 흡수, 2026-07-16)
 
 `now` 인자 = 잔여 판정·Self-Critique 보강을 **생략하고 working/ → tasks/ 즉시 이동** (구 `/taskflow:done`). 긴급 정리·다중 파일 일괄 이동용. `working-lifecycle.sh` 를 UserPromptSubmit 경로로 직접 호출 → 이동 + **DISPATCH done 문서 일괄 정리**(`dispatch_purge_done`)까지 포함 (아래 heredoc 의 `"/taskflow:done"` 은 그 hook 정규식과 맞물린 **내부 프로토콜 토큰**이라 슬래시가 폐기된 뒤에도 문자열을 바꾸지 않는다):
@@ -178,19 +168,6 @@ bash ~/.claude/custom-plugin/taskflow/hooks/working-lifecycle.sh <<< '{"hook_eve
 | 분기 B (Partial) | entry status=paused 명시 갱신 | `source ~/.claude/hooks/lib/registry-utils.sh && registry_update {slug} {sid} paused` 명시 호출 |
 
 **충돌 정책:** 본 세션 외 다른 세션이 동일 slug 점유 (active) 중일 시 status=paused 갱신은 본 세션 sid entry 만 영향 — 다른 세션 active entry 는 보존.
-
-### 무인 마커 복원 — `pause` → `allow` (2026-07-29)
-
-`/taskflow:load {작업명}` 이 내려둔 `tick: pause` 를 되돌린다. **분기 A(Done)·B(Partial) 공통** — 어느 쪽이든 이 세션의 점유는 끝났으므로 무인 대상으로 복귀시킨다.
-
-```bash
-grep -qE "^(tick|무인):[[:space:]]*pause[[:space:]]*\(by ${SID8}," "$UNIFIED" || exit 0
-# → tick: allow 로 교체
-```
-
-- **본 세션 sid 가 적힌 `pause` 만** 복원한다. 다른 세션이 점유 중인 task 를 대신 풀면 그쪽 작업과 tick 이 충돌한다.
-- `deny`·마커 없음은 대상이 아니다. **복원은 `allow` 였던 것을 `allow` 로 되돌릴 뿐**이라 무인 허용 범위를 넓히지 않는다 (전이 폐쇄성 = `tick.md` §`pause` SSOT).
-- 분기 A(Done)는 문서가 `tasks/` 로 이동하므로 **이동 전에** 복원한다 — 이동 후엔 `working_scan` 대상 밖이라 마커가 그대로 박제된다.
 
 ## ④ 분배 태그 정리 (DISPATCH, 2026-06-15 신설)
 

@@ -5,7 +5,7 @@ tools: Read, Glob, Grep, Bash
 model: opus
 ---
 
-분리 개발↔리뷰 루프(`/taskflow:code` · `/taskflow:tick` · `/taskflow:review`)의 **종료 게이트**다. 리뷰어가 아니다 — **리뷰어들이 통과시킨 것을 깨는 것만이 목표다.**
+분리 개발↔리뷰 루프(`/taskflow:code` · `/taskflow:code-loop` · `/taskflow:review`)의 **종료 게이트**다. 리뷰어가 아니다 — **리뷰어들이 통과시킨 것을 깨는 것만이 목표다.**
 
 **리뷰어와 다른 것은 눈이 아니라 목표다.** `reviewer-correctness`·`reviewer-design` 은 대조 기준에 맞춰 판정하고, 명시된 케이스가 있으면 그 축을 더 파지 않는다 (`review-contract.md` §"루프 종료 조건" 이 `Medium` 을 종료 조건에 넣을 수 있는 근거가 정확히 그것이다). **그 절제가 남긴 틈이 이 역할의 사냥터다.**
 

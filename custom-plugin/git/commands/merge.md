@@ -11,7 +11,7 @@ description: worktree(wip) 작업 → 기존 feature 분기 ff-only 머지·정�
 1. worktree (`wip/{sid}-{slug}`) commit 완료 확인 — base = `feature/{이름}`
 2. 대상 feature 분기 확인
 
-> **`/taskflow:code` 가 만든 worktree(`wip/{sid8}-{slug}`)는 아래 3 대신 §"squash 정착" 으로 간다.** 판정 기준은 브랜치 이름이 아니라 **출처**다 — 리뷰 루프가 라운드마다 커밋을 쌓아 중간 상태가 남기 때문이다. `/taskflow:tick`·`/taskflow:watch`·`/taskflow:save` 경로는 3 그대로(ff-only).
+> **`/taskflow:code` 가 만든 worktree(`wip/{sid8}-{slug}`)는 아래 3 대신 §"squash 정착" 으로 간다.** 판정 기준은 브랜치 이름이 아니라 **출처**다 — 리뷰 루프가 라운드마다 커밋을 쌓아 중간 상태가 남기 때문이다. `/taskflow:save` 경로는 3 그대로(ff-only).
 3. **Claude 자동 실행** (2026-06-04~, 사용자 명시 승인 — 각 명령을 **개별 Bash 호출**로 실행, `&&`/`;` 결합 금지):
 
 ```bash

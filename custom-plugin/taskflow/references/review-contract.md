@@ -1,10 +1,10 @@
 # 분리 루프 공유 계약 (review-contract)
 
-개발 Agent ↔ cold 리뷰어 분리 루프의 공유 규칙 SSOT. `code`·`code-loop`·`review`·`tick`·`watch`·에이전트 정의가 이 파일을 참조한다 — 커맨드끼리 서로의 본문을 참조하지 않기 위해 커맨드 밖으로 뺐다 (2026-09-28, 원문 무수정 이동: `watch.md` §"코드 축" · `tick.md` §"step 개발"·§"하니스 자동 상속"·§"카탈로그 미등재 fallback").
+개발 Agent ↔ cold 리뷰어 분리 루프의 공유 규칙 SSOT. `code`·`code-loop`·`review`·에이전트 정의가 이 파일을 참조한다 — 커맨드끼리 서로의 본문을 참조하지 않기 위해 커맨드 밖으로 뺐다 (2026-09-28, 원문 무수정 이동 — 원출처 `watch.md`·`tick.md` 는 삭제됨).
 
 ## 코드 축 — 변경분 리뷰 (무인 코드리뷰 계약 SSOT)
 
-**본 절이 무인 코드리뷰 계약의 SSOT 다 — `/taskflow:tick` 의 리뷰 루프도 같은 계약을 쓴다** (`tick.md` §"step 코드리뷰 루프" 는 여기 포인터). 계약이 두 곳에 복붙되면 갈라지고, 갈라지는 순간 tick 이 통과시킨 것을 watch 가 **다른 기준으로** 반려해 왕복이 되살아난다.
+**본 절이 무인 코드리뷰 계약의 SSOT 다 — `/taskflow:code`·`/taskflow:code-loop` 의 리뷰 루프가 같은 계약을 쓴다.** 계약이 두 곳에 복붙되면 갈라지고, 갈라지는 순간 한쪽이 통과시킨 것을 다른 쪽이 **다른 기준으로** 반려해 왕복이 되살아난다.
 
 **`reviewer-correctness` · `reviewer-design` Agent 2개를 병렬 spawn** 해 **변경분만** 리뷰한다 (`subagent_type: taskflow:reviewer-correctness` · `taskflow:reviewer-design` — 플러그인 agent 는 `plugin:name` 형식이다. 정의 = `custom-plugin/taskflow/agents/reviewer-correctness.md` · `reviewer-design.md`). 전체 코드베이스 감사가 아니다.
 
@@ -23,33 +23,33 @@
 | 한쪽 `CLEAN` · 한쪽 `FINDINGS` | 합본은 `FINDINGS` 다. 한 축이 깨끗한 것은 종료 근거가 아니다 |
 | `PRIOR:` 의 `[RESOLVED]` 줄 | 지적이 아니다. 건수·`VERDICT` 에 넣지 않고 합본에 싣지 않는다 (양식 SSOT = agent 정의 §"반환 양식") |
 
-**왜 프롬프트가 아니라 agent 정의인가.** 계약을 매번 프롬프트로 조립하면 라운드마다 문구가 달라지고 그 편차가 곧 리뷰 편차다(아래 §"watch 의 리뷰는 재확인이다" 가 인정하는 그 편차). 정의에 박아두면 spawn 마다 변하는 것이 diff 하나뿐이 된다.
+**왜 프롬프트가 아니라 agent 정의인가.** 계약을 매번 프롬프트로 조립하면 라운드마다 문구가 달라지고 그 편차가 곧 리뷰 편차다. 정의에 박아두면 spawn 마다 변하는 것이 diff 하나뿐이 된다.
 
 **리뷰어는 코드를 고치지 않는다.** 두 정의 모두 Edit·Write 도구가 없는 것이 그 강제다 (`dev-team` FE 멤버를 `Explore` 로 두는 것과 같은 기계적 차단 — 지시문은 어길 수 있어도 없는 도구는 못 쓴다). `simplify` 처럼 수정까지 하는 경로를 타지 않는다 — 무인 루프가 리뷰하면서 코드를 바꾸면 리뷰 대상 자체가 움직인다.
 
 
 ## step 개발 (Agent 위임 — 본체는 코드를 쓰지 않는다, 필수)
 
-step 개발은 **`step-developer` Agent 1개**에 위임하고(`subagent_type: taskflow:step-developer` — 플러그인 agent 는 `plugin:name` 형식이다. 정의 = `custom-plugin/taskflow/agents/step-developer.md`), tick 본체는 **지휘·기록·상태 전이만** 한다. 개발자와 "리뷰 지적 수정자" 가 같은 인격이면 자기가 고친 것을 자기가 통과시키는 확인 편향이 남는다 — 리뷰를 cold 로 뺀 것과 같은 이유다.
+step 개발은 **`step-developer` Agent 1개**에 위임하고(`subagent_type: taskflow:step-developer` — 플러그인 agent 는 `plugin:name` 형식이다. 정의 = `custom-plugin/taskflow/agents/step-developer.md`), 본체는 **지휘·기록·상태 전이만** 한다. 개발자와 "리뷰 지적 수정자" 가 같은 인격이면 자기가 고친 것을 자기가 통과시키는 확인 편향이 남는다 — 리뷰를 cold 로 뺀 것과 같은 이유다.
 
 **코드를 쓰는 기준(단순성·재사용·"돌려봐야 검증"·호출부 전수·범위 고수)·금지사항·반환 양식은 agent 정의에 있다.** 리뷰어와 같은 이유로 프롬프트에 매번 적지 않는다. 본체가 조립하는 것은 **worktree 경로 + 그 step 의 §계획·§파급면·§결함면·DoD + (반려 소비 시) 호출부 grep 결과** 뿐이다.
 
 | 주체 | 하는 일 |
 |------|--------|
-| tick 본체 | claim · worktree 생성 · 개발 Agent 지휘 · 리뷰어 spawn · 문서 기록 · 상태 전이 |
+| code/code-loop 본체 | worktree 생성 · 개발 Agent 지휘 · 리뷰어 spawn · 문서 기록 · 상태 전이 |
 | **개발 Agent** (warm, 1개) | 코드 작성 + 리뷰 지적 수정 |
 | 리뷰 Agent (cold, 라운드마다 신규) | 판정만 · 코드 수정 금지 (§"step 코드리뷰 루프") |
 | **적대적 red-team** (cold, 게이트 1~2회) | 클린 반증만 · 코드 수정 금지 (§"적대적 검증 게이트") |
 
 **개발 Agent 는 라운드마다 새로 뜨지 않는다.** 최초 1회 spawn 하고 리뷰 지적은 `SendMessage` 로 **같은 Agent** 에 이어 보낸다. 새로 띄우면 §계획·DoD·이미 쓴 코드를 매 라운드 다시 읽어야 하고, 리뷰 한도가 5회라 최악에 5회 재구축이다. 갈아끼우는 쪽은 리뷰어뿐이다.
 
-**`isolation: worktree` 를 쓰지 않는다 (필수).** 본체가 만든 worktree 경로를 프롬프트로 넘겨 **그 안에서** 작업시킨다. isolation 을 켜면 하니스가 별도 worktree 를 파서 커밋이 그 step 의 `wip/*` 가 아닌 곳에 쌓이고, `머지 전 리뷰 포인트` 에 적은 경로와 실제 커밋 위치가 갈라진다 — watch 의 머지 사다리가 그 경로를 믿고 정착시키므로 어긋남이 조용히 진행된다. tick 은 단일 워커라 격리가 애초에 불필요하다 — 병렬이 필요하면 `tick-loop N` 이 **슬롯마다 독립 프로세스**를 띄우므로 프로세스 경계가 격리를 대신한다.
+**`isolation: worktree` 를 쓰지 않는다 (필수).** 본체가 만든 worktree 경로를 프롬프트로 넘겨 **그 안에서** 작업시킨다. isolation 을 켜면 하니스가 별도 worktree 를 파서 커밋이 그 step 의 `wip/*` 가 아닌 곳에 쌓이고, `머지 전 리뷰 포인트` 에 적은 경로와 실제 커밋 위치가 갈라진다 — 정착 단계가 그 경로를 믿고 진행하므로 어긋남이 조용히 진행된다. 단일 워커라 격리가 애초에 불필요하다 — 병렬이 필요하면 `code-loop` 가 **스텝마다 독립 프로세스**를 띄우므로 프로세스 경계가 격리를 대신한다.
 
 **Agent 는 코드만 쓴다.** §실행·`## 변경 영향 기록`·Before/After 는 **본체가** Agent 반환(`FILES`/`TESTS`/`NOTES`)으로 쓴다 (§"step 상세 기록" 재사용 — Agent 에 문서 양식을 가르치지 않는다).
 
 **커밋도 본체가 한다.** 리뷰어가 보는 입력이 **미커밋 diff** 라 개발 Agent 가 중간에 커밋하면 리뷰어에게 빈 diff 가 간다. 커밋은 리뷰 루프가 클린이 된 뒤 4단계에서 본체가 한다 (`머지 전 리뷰 포인트` 기록과 같은 시점).
 
-**두 Agent 모두 모델이 정의에 고정돼 있다 — 리뷰어·개발자 모두 `sonnet`.** `tick-loop.sh:29` 의 세션 기본값이 `sonnet` 이라(`${TICK_LOOP_MODEL:-sonnet}`) **모델을 생략하면 무인 경로에서만 sonnet 을 상속**한다 — `orchestration` §1.1 이 전제하는 "생략 = opus 상속" 이 여기서만 깨진다. 값이 지금 세션 기본값과 우연히 같아도 **명시는 유지한다** (기본값이 바뀌면 조용히 따라 움직인다). 본체(claim·문서 기록·상태 전이)는 기계적이라 sonnet 으로 충분하다. **리뷰어가 최종 방어선이라는 사실은 하향 후에도 변하지 않는다** — 개발자는 §계획·DoD 라는 대조 기준을 받고 들어가지만 리뷰어는 그것을 만들어내야 하고, 놓친 결함은 리뷰어 쪽에서만 새어 나간다. 관측 = 반려 라운드 수 + **머지 후 결함** (Changelog 2026-08-10).
+**두 Agent 모두 모델이 정의에 고정돼 있다 — 리뷰어·개발자 모두 `sonnet`.** `code-loop.sh:51`·`:53` 이 정의에서 `model:` 을 못 읽으면 `sonnet` 으로 폴백하므로(`M_DEV="${M_DEV:-sonnet}"`) **정의를 안 타고 모델을 생략하면 무인 경로에서만 세션 기본값(sonnet)을 상속**한다 — `orchestration` §1.1 이 전제하는 "생략 = opus 상속" 이 여기서만 깨진다. 값이 지금 세션 기본값과 우연히 같아도 **명시는 유지한다** (기본값이 바뀌면 조용히 따라 움직인다). 본체(claim·문서 기록·상태 전이)는 기계적이라 sonnet 으로 충분하다. **리뷰어가 최종 방어선이라는 사실은 하향 후에도 변하지 않는다** — 개발자는 §계획·DoD 라는 대조 기준을 받고 들어가지만 리뷰어는 그것을 만들어내야 하고, 놓친 결함은 리뷰어 쪽에서만 새어 나간다. 관측 = 반려 라운드 수 + **머지 후 결함** (Changelog 2026-08-10).
 
 **라운드 종료마다 변경 실재를 확인한다.** Agent 가 코드를 쓰지 않고 텍스트만 돌려주는 실패 모드가 실재한다.
 
@@ -63,7 +63,7 @@ git -C "$WORKTREE" status --porcelain      # 빈 결과 = 개발 실패 (리뷰�
 
 ## 하니스 자동 상속 (2026-07-23 실측)
 
-**subagent 도구 호출에도 PreToolUse hook 이 적용된다** — subagent 의 Write 를 `worktree-enforce` 가, `rm -rf` 를 `dangerous-ops-guard` 가 차단함을 실측 확인(2026-07-23, Agent probe). 따라서 tick 이 spawn 하는 개발·리뷰 Agent 에도 하니스 룰(gate·worktree·§3 가드)이 **자동 상속**되고, Skill 도구로 `/taskflow:tick` 을 호출하는 쪽(`tick-loop` 의 자식 세션)도 tick 명세의 claim/auto/step 로직을 그대로 물려받는다 → **호출자별 룰 재구현 0.**
+**subagent 도구 호출에도 PreToolUse hook 이 적용된다** — subagent 의 Write 를 `worktree-enforce` 가, `rm -rf` 를 `dangerous-ops-guard` 가 차단함을 실측 확인(2026-07-23, Agent probe). 따라서 본체가 spawn 하는 개발·리뷰 Agent 에도 하니스 룰(gate·worktree·§3 가드)이 **자동 상속**되고, `claude -p` 로 뜨는 `code-loop` 의 자식 세션도 같은 hook 을 그대로 물려받는다 → **호출자별 룰 재구현 0.**
 
 이것이 무인 경로가 "§3 우회 통로" 가 아닌 기계적 근거다 — 지시문이 아니라 hook 이 막는다.
 
@@ -73,10 +73,10 @@ git -C "$WORKTREE" status --porcelain      # 빈 결과 = 개발 실패 (리뷰�
 
 | 대상 | 미등재 시 |
 |------|----------|
-| **slash** (`taskflow:tick` 등 Skill 호출) | 그 커맨드 문서의 해당 단계를 `bash` 로 직접 수행 (예: tick 1단계 = `working_scan` + `registry_claim`) |
+| **slash** (`taskflow:*` Skill 호출) | 그 커맨드 문서의 해당 단계를 `bash` 로 직접 수행 |
 | **agent** (`taskflow:reviewer-correctness` · `taskflow:reviewer-design` · `taskflow:step-developer` · `taskflow:adversary`) | `general-purpose` 로 spawn 하되 **정의 파일 전문을 프롬프트 앞에 붙이고 `model` 을 호출 파라미터로 명시** — 리뷰어 = `sonnet`, 개발자 = `sonnet`, `taskflow:adversary` = `opus`. **리뷰어 2개는 fallback 에서도 각각 띄운다** (한 프롬프트에 두 정의를 합치면 축 분리 이유였던 §6 얕아짐이 그대로 돌아온다) |
 
-**agent fallback 에서 `model` 을 생략하면 안 된다.** 정의를 안 타면 모델도 세션 기본값을 상속한다(`tick-loop.sh` = sonnet). 지금은 두 값이 우연히 목표값과 같지만 **세션 기본값이 바뀌면 양쪽 다 조용히 흔들린다.** 상속에 기대지 말고 두 값을 각각 적는다. 계약 없이 도는 것보다 정의 전문을 붙여 도는 편이 낫다.
+**agent fallback 에서 `model` 을 생략하면 안 된다.** 정의를 안 타면 모델도 세션 기본값을 상속한다(`code-loop.sh` 폴백 = sonnet). 지금은 두 값이 우연히 목표값과 같지만 **세션 기본값이 바뀌면 양쪽 다 조용히 흔들린다.** 상속에 기대지 말고 두 값을 각각 적는다. 계약 없이 도는 것보다 정의 전문을 붙여 도는 편이 낫다.
 
 ---
 

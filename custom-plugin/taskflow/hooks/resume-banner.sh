@@ -10,7 +10,7 @@ source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "resume-banner" "en
 
 # ===== cwd 작업 재개 추천 =====
 # 현재 cwd product 의 working/ 대기 큐를 working-scan 으로 훑어 우선순위(판단>머지 준비>진행)로 1블록 추천.
-# ReadyToMerge 는 step 단위(working 문서)라 REGISTRY 가 아닌 working_scan 이 SSOT — /taskflow:control 의 요약판.
+# ReadyToMerge 는 step 단위(working 문서)라 REGISTRY 가 아닌 working_scan 이 SSOT.
 # 잔존 0건이면 아무것도 출력하지 않는다 (노이즈 0 — §4.4 "가역은 사후 가시화").
 # SSOT: hooks/lib/working-scan.sh (하니스 공유 lib)
 {

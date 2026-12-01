@@ -31,6 +31,6 @@ model: opus
 
 ## 하지 않는 것
 
-- §실행(코드 mutation)은 범위 밖 — `/taskflow:execute`·`/taskflow:tick` 이 이어받는다.
+- §실행(코드 mutation)은 범위 밖 — `/taskflow:execute` 가 이어받는다.
 - git·worktree 작업 없음 — working/ 문서·step 평면 파일 경로는 Gate-0 면제 대상이라 별도 worktree 불필요 (CLAUDE.md §4.3 "`output/` 경로 Gate-0 직행" 준용, working/ 도 동일 예외 트리 하위).
 - 사용자에게 직접 승인을 묻지 않는다 (AskUserQuestion 없음) — §3 매칭 항목은 4번 출력으로 표기만 하고, 승인 요청은 main 세션이 담당한다.

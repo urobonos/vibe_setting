@@ -1,5 +1,5 @@
 ---
-description: 분리 개발↔리뷰 루프를 **스텝 1개 = 프로세스 1개**로 돌린다 — 개발자·리뷰어·adversary 가 각각 독립 `claude -p` 로 뜨고 끝나면 사라지며, 상태는 오직 결과문서로 넘어간다. 메인 세션은 `RESULT.md` 하나만 흡수한다. 루프 계약은 `/taskflow:code` 를 그대로 상속한다. 짝 = `/taskflow:code`(메인 세션 내 실행) · `/taskflow:tick`(문서 기반 무인)
+description: 분리 개발↔리뷰 루프를 **스텝 1개 = 프로세스 1개**로 돌린다 — 개발자·리뷰어·adversary 가 각각 독립 `claude -p` 로 뜨고 끝나면 사라지며, 상태는 오직 결과문서로 넘어간다. 메인 세션은 `RESULT.md` 하나만 흡수한다. 루프 계약은 `/taskflow:code` 를 그대로 상속한다. 짝 = `/taskflow:code`(메인 세션 내 실행)
 allowed-tools: Bash, Read, Glob, Grep, Skill
 argument-hint: "{구현 요청} — 필수. 오래 걸리므로 run_in_background 로 띄운다"
 ---

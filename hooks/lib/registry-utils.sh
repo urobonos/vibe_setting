@@ -317,7 +317,7 @@ registry_add() {
 
 # 원자 claim — lock 안에서 active 점유 확인 + add 를 한 번에 수행해
 # registry_find(확인) → registry_add(점유) 분리로 인한 TOCTOU race 를 차단한다.
-# 병렬 워커(tick-team)가 동시에 같은 slug 를 잡는 것을 원천 방지한다.
+# 병렬 워커가 동시에 같은 slug 를 잡는 것을 원천 방지한다.
 #   registry_claim <slug> <product> <sid> <cwd> <working_file>
 #   stdout: CLAIMED:<slug> (신규 점유) / ALREADY:<sid> (본인 재claim) / TAKEN:<other_sid> (타 sid 점유 — 같은 slug 또는 부모 task·자식 step 관계) / ERR:<사유>
 registry_claim() {
@@ -516,8 +516,8 @@ registry_release_session() {
 #   registry_orphan_locks   → "slug<TAB>sid<TAB>경로" 0줄 이상
 #
 # 세션이 비정상 종료하면 lock 만 남아 `/taskflow:ps` 가 orphan-lock 으로 세던 것을 함수화했다.
-#   판정식이 ps.md 와 watch.md 두 곳에 복붙되면 갈라지므로 여기가 SSOT.
-#   소비처: custom-plugin/taskflow/commands/{ps,watch}.md
+#   판정식이 여러 커맨드에 복붙되면 갈라지므로 여기가 SSOT.
+#   소비처: custom-plugin/taskflow/commands/ps.md
 registry_orphan_locks() {
   local lk sid slug
   [ -d "$SESSIONS_DIR" ] || return 0

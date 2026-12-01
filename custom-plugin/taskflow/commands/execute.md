@@ -37,7 +37,7 @@ argument-hint: "[작업명]  # 생략 시 진행 중 working/ 문서 식별"
 1. **선택:** 인덱스에서 상태 `Pending` 이고 선행 의존이 모두 `Done` 인 가장 낮은 번호 step 선택
 2. **§3 게이트:** 해당 step 이 `Pending(승인 대기)` (§3 매칭) 이면 사용자 명시 승인 전까지 소비 금지 → 다음 진행 가능 step 으로 (없으면 중단)
 3. **진입 마킹:** step 평면 파일 frontmatter `상태: Pending → In Progress`, unified 인덱스 표 상태 `In Progress`
-3-bis. **기준선 (코드 변경 **전**, 필수):** 고치기 전에 먼저 돌려 현상을 박제한다 — 버그 수정이면 **red 재현**, 신규·리팩터면 현행 **green 캡처**(테스트·assertion 수). **재현이 안 되면 고치지 않고 보고한다** (요청이 틀렸거나 이미 해소됐을 수 있고, 재현 없는 수정은 원인 귀속이 안 된다). 6번 완료 마킹 전에 **같은 명령**으로 재실행해 전·후를 §실행에 남긴다 — 명령이 달라지면 대조가 아니다. 계약·근거 SSOT = `custom-plugin/taskflow/agents/step-developer.md` §"돌려봐야 검증" (전량 스위트 금지 · `exit 0` 은 green 이 아님 포함). **이 경로는 본체가 직접 코드를 써서 그 계약이 안 걸려 있던 자리다** — `/taskflow:code`·`/taskflow:tick` 은 `step-developer` 가 계약으로 지고 있었다. §"코드 변경 = verify + review 필수 체인" 의 **앞쪽 짝**이다.
+3-bis. **기준선 (코드 변경 **전**, 필수):** 고치기 전에 먼저 돌려 현상을 박제한다 — 버그 수정이면 **red 재현**, 신규·리팩터면 현행 **green 캡처**(테스트·assertion 수). **재현이 안 되면 고치지 않고 보고한다** (요청이 틀렸거나 이미 해소됐을 수 있고, 재현 없는 수정은 원인 귀속이 안 된다). 6번 완료 마킹 전에 **같은 명령**으로 재실행해 전·후를 §실행에 남긴다 — 명령이 달라지면 대조가 아니다. 계약·근거 SSOT = `custom-plugin/taskflow/agents/step-developer.md` §"돌려봐야 검증" (전량 스위트 금지 · `exit 0` 은 green 이 아님 포함). **이 경로는 본체가 직접 코드를 써서 그 계약이 안 걸려 있던 자리다** — `/taskflow:code`·`/taskflow:code-loop` 은 `step-developer` 가 계약으로 지고 있다. §"코드 변경 = verify + review 필수 체인" 의 **앞쪽 짝**이다.
 4. **수행:** step 파일 `## 작업 내용` 체크리스트를 실제 변경(Edit/Write/MultiEdit/Bash)으로 처리, 완료 항목 `- [x]` 마킹. **풀사이클 step**(`## 분석(국소)`·`## 계획(접근)`·`## QA(자체 점검)`·`## 검증(국소 동작)` 보유 — plan.md §"풀사이클 step")이면: 진입 시 §분석·§계획 정독 → 개발 → §QA self-check `- [x]` → §검증 국소 동작 확인 `- [x]`. **step 국소 검증은 경량**(문법/컴파일/국소 실행, subagent·e2e 없음)
 5. **DoD 검증:** `## 완료 기준 (DoD)` 충족 확인, 충족 시 `- [x]`
 6. **완료 마킹:** step 파일 frontmatter `상태: In Progress → Done`, unified 인덱스 표 상태 `Done`
@@ -164,7 +164,13 @@ step 소비 중 "사용자가 결정해야 할 것 같다"고 느끼는 지점�
 
 > 권한형(P*)도 L1·L2 `생략` + 결과 `USER-DECISION` 으로 **명시 기록**한다 (침묵 skip 금지 — 오분류를 사후 발견하는 유일한 표면).
 >
-> **결정 수용 시 갱신 (필수):** 사용자가 그 항목에 결정을 입력하면 같은 행 `결과` 를 `USER-DECISION` → `사용자 결정: {선택} ({YYYY-MM-DD})` 로 덮어쓰고 판단 근거를 1줄 덧붙인다. 행을 새로 추가하지 않는다 (bounded 카운터가 행 수 기반이라 중복 행은 재진입 한도를 왜곡한다). 상태 복귀·REGISTRY 까지의 전체 절차 = `tick.md` §"결정 수용" SSOT.
+> **결정 수용 시 갱신 (필수):** 사용자가 그 항목에 결정을 입력하면 같은 행 `결과` 를 `USER-DECISION` → `사용자 결정: {선택} ({YYYY-MM-DD})` 로 덮어쓰고 판단 근거를 1줄 덧붙인다. 행을 새로 추가하지 않는다 (bounded 카운터가 행 수 기반이라 중복 행은 재진입 한도를 왜곡한다).
+>
+> **결정 수용 절차 (SSOT):** 사용자가 `NeedsDecision` 항목에 결정을 입력하면 **그 턴에 본체가 직접** 아래 3개를 수행한다 (별도 슬래시 없음 — hook 이 합성할 수 없는 sentinel 턴이므로 본체 책임).
+>
+> 1. **결정 기록** — 위 행 `결과` 갱신 + 판단 근거 1줄. §공통 `## 변경 영향 기록` 표에도 (질문 → 선택) 1행.
+> 2. **상태 복귀** — step 파일이 `NeedsDecision` 이었을 때만 `상태: NeedsDecision → Pending` (`In Progress` 가 아니다 — `Pending` + 선행 완료가 진행 가능 조건이라 `In Progress` 로 두면 그 step 과 의존 후속 step 이 영원히 안 잡힌다), unified `Status: NeedsDecision → In Progress`. 인덱스 표 상태 컬럼도 동기화. 결정이 여러 step 에 걸치면 전부 되돌리고, 계획 자체를 바꾸면 `/taskflow:plan` 재진입으로 step 을 재분해한다 (기존 step 은 `폐기` 표기).
+> 3. **REGISTRY** — `source ~/.claude/hooks/lib/registry-utils.sh && registry_update "{작업명}" "{sid8}" active` (needs-decision → active).
 
 ### 강제 강도 + §3 우회 차단
 
@@ -282,20 +288,12 @@ Status: Done   (시작 라인)
 | 마감 | `/taskflow:deploy`(push 안내 — 사용자 직접) → `/taskflow:retro`(history·summary) → `/taskflow:save`(worktree 정착 + Done/잔여 판정) | §회고 |
 | 재개 | `/taskflow:load` (다음 세션 — **잔여 미체크 `- [ ]` ≥1 문서 전건**, Status 무관 + `#tag` 배타 claim) | — |
 
-**② 무인 생산 계열** — 사람 개입 없이 working/ 문서를 소비해 **쓰기**를 한다. 셋 다 `tick: allow` 마커 화이트리스트 + claim 이 걸린다.
+**② 보조** — 파이프라인 어디에나 삽입. 마커·claim 비대상.
 
 | 슬래시 | 역할 |
 |--------|------|
-| `/taskflow:tick` | step 1건 claim → 개발 → cold 리뷰 루프 → verify → `ReadyToMerge`. 머지 안 함 |
-| `/taskflow:tick-loop` | tick 을 매번 새 프로세스로 반복 (`N` 지정 시 슬롯 N개 병렬 — 컨텍스트 누적 0) |
-| `/taskflow:watch` | 변경분 검증 + `ReadyToMerge` 머지 해소 + 정체 병목 제거 |
-
-**③ 보조** — 파이프라인 어디에나 삽입. **마커·claim 비대상이라 ② 가 아니다.**
-
-| 슬래시 | 역할 |
-|--------|------|
-| `/taskflow:control` | ② 가 올린 대기 큐(ReadyToMerge·NeedsDecision) 리뷰 — **read-only, mutation 0.** 무인 생산의 소비 대시보드라 보는 주체가 사람이다 |
 | `/taskflow:code` | **문서·claim·상태 전이 없이** 지금 이 요청에 개발·리뷰 루프 1회 |
+| `/taskflow:code-loop` | 같은 루프를 스텝 1개 = 프로세스 1개로 무인 반복 — 메인 세션은 `RESULT.md` 하나만 흡수 |
 | `/taskflow:auto` | 묶음 승인 모드 — 잔여 액션·인자 작업 자동 진행 |
 | `/taskflow:survey` | Plan Complete 여러 작업을 가로질러 동시진행 그룹 + 우선순위 |
 | `/taskflow:parallel` | 뒤에 오는 슬래시의 Agent spawn 강제 병렬화 |

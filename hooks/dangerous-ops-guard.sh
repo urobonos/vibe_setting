@@ -199,12 +199,12 @@ fi
 
 # SSM send-command — 조회계/변경계 분류
 #
-# 무인 tick 이 조회계 SSM 을 승인 대기 없이 돌 수 있게 "조회냐 변경이냐"를 여기서 판정한다.
+# 무인 루프가 조회계 SSM 을 승인 대기 없이 돌 수 있게 "조회냐 변경이냐"를 여기서 판정한다.
 # 산문 룰로 두면 판정 주체가 Claude 자신이라 안전장치가 아니다 — send-command 는 임의 셸이고
 # `grep x y` 와 `grep x y; rm -rf /` 가 같은 명령 형태로 들어온다.
 #
 # 판정 결과:
-#   readonly → [SSM-READONLY-OK] — tick 무인 실행 허용 (사용자 승인 불요)
+#   readonly → [SSM-READONLY-OK] — 무인 실행 허용 (사용자 승인 불요)
 #   review   → 기존 Checkpoint 경고 — 사용자 승인 후 Claude 직접 실행
 #
 # exit 2 로 올리지 않는 이유: §4.2 "exit 0 경고 = 승인 후 직접 실행 신호" 계약을 깨면
@@ -247,7 +247,7 @@ if [[ "$COMMAND" =~ aws[[:space:]]+ssm[[:space:]]+send-command ]]; then
   fi
 
   if [ "$SSM_VERDICT" = "readonly" ]; then
-    echo "[SSM-READONLY-OK] 조회계 SSM 판정 — 무인(tick) 실행 허용, 사용자 승인 불요."
+    echo "[SSM-READONLY-OK] 조회계 SSM 판정 — 무인 실행 허용, 사용자 승인 불요."
     echo "  화이트리스트: tail/grep/cat/ls/printenv · systemctl status · git log|status|diff"
     echo "  (prd 마커·체이닝·리다이렉트·명령치환 부재 확인됨)"
   else

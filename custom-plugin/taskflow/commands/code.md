@@ -1,16 +1,16 @@
 ---
-description: 분리 루프 1회 — 지금 이 요청을 `step-developer` 가 worktree 안에서 구현하고 `reviewer-correctness`(기능 정합) · `reviewer-design`(설계 정합) 두 콜드 리뷰어가 병렬로 판정한다. 짠 쪽과 본 쪽을 갈라놓는 것이 값이다. 문서·상태 전이 없음, 머지 안 함(§3). **클린 뒤엔 `adversary` 가 그 클린을 깨보고 못 깨야 끝난다.** 짝 = `/taskflow:tick`(문서 기반 무인) · `/taskflow:execute`(계획 기반 대화형)
+description: 분리 루프 1회 — 지금 이 요청을 `step-developer` 가 worktree 안에서 구현하고 `reviewer-correctness`(기능 정합) · `reviewer-design`(설계 정합) 두 콜드 리뷰어가 병렬로 판정한다. 짠 쪽과 본 쪽을 갈라놓는 것이 값이다. 문서·상태 전이 없음, 머지 안 함(§3). **클린 뒤엔 `adversary` 가 그 클린을 깨보고 못 깨야 끝난다.** 짝 = `/taskflow:code-loop`(프로세스 분리 무인) · `/taskflow:execute`(계획 기반 대화형)
 allowed-tools: Bash, Read, Glob, Grep, Agent, Skill, PowerShell
-argument-hint: "{구현 요청} — 필수. 생략 시 진행 중 working/ step 을 쓰려면 /taskflow:tick 을 쓴다"
+argument-hint: "{구현 요청} — 필수. 생략 불가"
 ---
 
-**짠 쪽과 본 쪽을 갈라놓는 루프**를 지금 이 요청에 1회 돌린다. 페르소나가 값이 아니다 — 본체는 이미 같은 사고방식을 갖고 있고(CLAUDE.md §0 상속), 그럼에도 자기가 방금 쓴 코드에서는 과설계가 안 보인다 (근거 실측 = `tick.md` §2-bis 2).
+**짠 쪽과 본 쪽을 갈라놓는 루프**를 지금 이 요청에 1회 돌린다. 페르소나가 값이 아니다 — 본체는 이미 같은 사고방식을 갖고 있고(CLAUDE.md §0 상속), 그럼에도 자기가 방금 쓴 코드에서는 과설계가 안 보인다 (2026-07-29 실측 — 시그니처를 넓히며 호출부 한 곳(`createPosting`)만 고치고 `updatePosting` 을 빠뜨려 라이브 EP 2개가 무조건 500 이 됐는데, 테스트 199건 green 인 채 통과했고 cold context 가 잡았다).
 
 ## 무엇을 하지 않는가
 
-**대상을 고르지 않는다.** claim·의존 판정·Status 분기가 없다 — 지금 받은 요청이 대상이다. 그게 `/taskflow:tick` 과의 유일한 실질 차이다.
+**대상을 고르지 않는다.** claim·의존 판정·Status 분기가 없다 — 지금 받은 요청이 대상이다. 그게 `/taskflow:execute` 와의 유일한 실질 차이다.
 
-**문서를 만들지 않는다.** working/ 문서·§실행·상태 전이가 없다. 결과는 응답으로 보고한다. 문서가 필요한 규모면 `/taskflow:plan` → `/taskflow:tick` 이 맞다.
+**문서를 만들지 않는다.** working/ 문서·§실행·상태 전이가 없다. 결과는 응답으로 보고한다. 문서가 필요한 규모면 `/taskflow:plan` → `/taskflow:execute` 가 맞다.
 
 **머지·push 하지 않는다 (§3).** worktree 와 커밋만 남기고 정착은 사용자가 한다.
 
@@ -132,7 +132,7 @@ LINT   : --fix 3파일 정리
 
 **잔여 0으로 끝나면 이 절은 발동하지 않는다.** 잔여 ≥1 일 때만이다.
 
-`/taskflow:tick` 은 판단이 필요하면 unified 문서에 `NeedsDecision` 을 박고 끝나서 잔여가 문서로 남는다. 여기엔 문서가 없어서 잔여가 응답 텍스트로만 남고 세션과 함께 사라진다 — **worktree 는 남는데 무엇이 왜 남았는지가 안 남는다.** 그 비대칭만 막는다.
+`/taskflow:execute` 는 판단이 필요하면 unified 문서에 `NeedsDecision` 을 박고 끝나서 잔여가 문서로 남는다. 여기엔 문서가 없어서 잔여가 응답 텍스트로만 남고 세션과 함께 사라진다 — **worktree 는 남는데 무엇이 왜 남았는지가 안 남는다.** 그 비대칭만 막는다.
 
 **분석·계획을 여기서 쓰지 않는다.** 리뷰어가 이미 등급·`file:line`·`{무엇이 왜 틀렸는지} → {어떻게 고쳐야 하는지}` 를 준다 (두 정의 §"반환 양식"). 원재료는 다 있고 없는 건 **왜 이번 루프가 못 고쳤나** 하나뿐 — 그건 루프를 돌린 본체만 안다. 그것만 덧붙여 넘긴다.
 
@@ -157,9 +157,9 @@ backlog 메모리로 밀지 않는다. §4.5 격리는 **"② 실제 문제·버
 | 상황 | 진입점 |
 |------|--------|
 | 지금 이 요청을 분리 루프로 맡기고 싶다 (성공 기준 ≤3) | **`/taskflow:code`** |
-| 성공 기준이 4개 이상이거나 호출부 전수가 걸려 있다 | `/taskflow:plan` → `/taskflow:tick` |
-| working/ 문서의 step 을 진행하고 싶다 | `/taskflow:tick {작업명}` |
-| 무인으로 계속 돌리고 싶다 | `/taskflow:tick-loop` |
+| 성공 기준이 4개 이상이거나 호출부 전수가 걸려 있다 | `/taskflow:plan` → `/taskflow:execute` |
+| working/ 문서의 step 을 진행하고 싶다 | `/taskflow:execute {작업명}` |
+| 무인으로 계속 돌리고 싶다 | `/taskflow:code-loop` |
 | 대화하며 같이 짜고 싶다 | `/taskflow:execute` |
 
 ## §3 Checkpoint 우선 적용
