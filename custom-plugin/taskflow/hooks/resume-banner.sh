@@ -53,4 +53,19 @@ source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "resume-banner" "en
   fi
 } 2>/dev/null
 
+# ===== 사용자 TODO 원장 =====
+# cwd product 와 무관하게 열린 항목 수를 보인다. 0건이면 출력 없음. SSOT: commands/todo.md
+{
+  TODO_FILE="$HOME/.claude/docs/TODO.md"
+  if [ -f "$TODO_FILE" ]; then
+    OPEN=$(awk '/^## 열림/{f=1;next} /^## /{f=0} f && /^- \[ \]/' "$TODO_FILE")
+    N=$(printf '%s' "$OPEN" | grep -c '^- \[ \]')
+    if [ "${N:-0}" -gt 0 ]; then
+      echo "[사용자 TODO — 열림 ${N}건] → /taskflow:todo"
+      printf '%s\n' "$OPEN" | head -5 | sed 's/^- \[ \] /  • /' | LC_ALL=C.UTF-8 awk '{ if (length($0) > 110) print substr($0, 1, 110) "…"; else print }'
+      [ "$N" -gt 5 ] && echo "  … 외 $((N-5))건"
+    fi
+  fi
+} 2>/dev/null
+
 exit 0

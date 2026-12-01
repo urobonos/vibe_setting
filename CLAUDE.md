@@ -111,6 +111,7 @@ CLAUDE.md·스킬·hook·커맨드 전체의 상위 원칙. 신규 룰은 충돌
 ### §4.5 산출물 생명주기
 
 - **working/ 자동 이동 3 진입점:** `/taskflow:save` · `/taskflow:save now` · 자동(`working-lifecycle.sh`).
+- **사용자 TODO 원장 (필수):** 사용자가 직접 처리할 일(push·`! <command>` 안내·승인자 문의·결정 대기)이 생기면 **그 턴에** `/taskflow:todo add` 로 `~/.claude/docs/TODO.md` 에 등재한다. 메모리·대화에만 남기기 금지, 개발 잔여는 backlog. SSOT `commands/todo.md`.
 - **backlog 메모리 정책 (필수):** `~/.claude/docs/working/backlog/{yyyy-mm-dd}-{slug}.md` + project `memory/BACKLOG.md` 1줄. **`MEMORY.md` 에는 쓰지 않는다.** SSOT `task-docs`.
 - **비필수 사이드이펙트 백로그 격리 (필수):** 비필수·비버그·경미 **3조건 모두**일 때만 backlog. **실제 버그는 경미해도 미루지 않는다.**
 
