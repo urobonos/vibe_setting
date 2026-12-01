@@ -119,3 +119,8 @@ uploads/
 # Claude Code 가 관리하는 스킬 동기화·휴지통 (UUID·타임스탬프 디렉토리)
 skills/synced/
 skills/.trash/
+
+# Claude Code 가 자동 생성하는 런타임 파일
+policy-limits.json*
+remote-settings.json*
+settings.json.doctor-bak
