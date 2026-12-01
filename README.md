@@ -76,7 +76,6 @@
 ### 문서·세션 관리
 
 - `/taskflow:draft` — 원본 파일(기획서/스펙) 참조해 §분석·§계획 생성 + 원본 지문(sha256) 박제 → 이후 원본 변경 감지 (`draft check`)
-- `/taskflow:survey` — 다작업 메타분석. `Plan Complete` 여러 건을 가로질러 의존·worktree·파일충돌 기준 동시진행 그룹 + 우선순위 도출
 - `/taskflow:load` / `/taskflow:save` — 재개 / 마감 저장 (`save now` = 판정 생략 즉시 이동), `#tag` 배타 claim 포함
 - `/taskflow:auto` — 묶음 승인 자동 진행 + 외부 참조 문서 QA 게이트(fail-closed)
 - `/taskflow:ps` — 세션 sid 매핑 + REGISTRY/lock orphan 분류·정리 (`cleanup`/`kill` 모드)

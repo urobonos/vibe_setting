@@ -295,7 +295,6 @@ Status: Done   (시작 라인)
 | `/taskflow:code` | **문서·claim·상태 전이 없이** 지금 이 요청에 개발·리뷰 루프 1회 |
 | `/taskflow:code-loop` | 같은 루프를 스텝 1개 = 프로세스 1개로 무인 반복 — 메인 세션은 `RESULT.md` 하나만 흡수 |
 | `/taskflow:auto` | 묶음 승인 모드 — 잔여 액션·인자 작업 자동 진행 |
-| `/taskflow:survey` | Plan Complete 여러 작업을 가로질러 동시진행 그룹 + 우선순위 |
 | `/taskflow:parallel` | 뒤에 오는 슬래시의 Agent spawn 강제 병렬화 |
 | `/taskflow:debate`(16 Agent) | 의견 갈림 / 결정 권고 |
 | `/taskflow:ps` | 세션·REGISTRY orphan 조회·정리 |

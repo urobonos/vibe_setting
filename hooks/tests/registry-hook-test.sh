@@ -24,7 +24,7 @@
 #      대기 초과 뒤 남은 행은 시도하지 않음(대기 = 호출 1회 예산, 행 수에 비례하지 않음) · 바뀐 행만 집계하고 실패 건수 보고(rc 1) ·
 #      못 바꾼 행(lock 대기 초과 · 쓰기 실패)의 session lock 은 남김 · lifecycle 은 env 재시도 상한과 무관하게 호출부 예산으로 hook 안에서 끝남.
 #   G. working-lifecycle 외부 명령 수 — 경로마다 외부 명령 목록·서브셸 수가 실측 기준값 그대로인가: 일반 파일 Edit·일반 프롬프트(stdin 을
-#      읽는 cat 하나 · 서브셸 1) · 완료 이동(.bak 충돌·step·작업분석 전파 포함 — 문자열 가공 명령(basename·dirname·tr·date·sed·head) 0 ·
+#      읽는 cat 하나 · 서브셸 1) · 완료 이동(.bak 충돌·step 포함 —문자열 가공 명령(basename·dirname·tr·date·sed·head) 0 ·
 #      product 폴더 수와 무관) · 진행 중 문서 Edit · Self-Critique 헤딩 오류 · 잔여 미체크 이동 차단 · 자연어 done · /taskflow:done.
 #      (외부 명령 수를 고정하는 이유 = working-lifecycle.sh 머리 주석)
 #   H. working-release.sh(Stop) 세션 해제 — 본 세션 active 행만 paused · 그 행들의 session lock 삭제 · 출력 없음 · 남이 lock 을 쥐어도
@@ -651,21 +651,19 @@ check "G1 일반 파일 Edit — 외부 명령 = stdin 의 cat 하나 · 서브�
 g_prompt "지금은 측정만 하고있는거 맞지?" | g_trace "$TMP/g2.trace"; g_count "$TMP/g2.trace"
 check "G2 일반 프롬프트 — 외부 명령 = stdin 의 cat 하나 · 서브셸 1" "cat:1 1" "$G_LIST $G_S"
 
-# G3 완료 이동 — 기존 대상(.bak 충돌) · step 1개 · 작업분석 링크 2개(없는 문서 · 그 작업 행이 있는 문서)로 이동의 분기를 전부 지난다.
+# G3 완료 이동 — 기존 대상(.bak 충돌) · step 1개로 이동의 분기를 전부 지난다.
 #   product 판정 루프(폴더마다)에 fork 가 없으면 폴더를 30개 늘려도 목록이 같다. 결과도 확인한다(중간에 죽은 실행은 목록이 짧아진다)
-g_move_doc() {  # g_move_doc <작업명> — 완료 문서 + 기존 대상 + step + 작업분석 문서
+g_move_doc() {  # g_move_doc <작업명> — 완료 문서 + 기존 대상 + step
   local d="$GT/20261118/$1"
   mkdir -p "$d"; printf 'old\n' >"$d/2026-11-18-$1-unified.md"
   printf 'step\n' >"$GW/2026-11-18-infra-$1-step-01-x.md"
-  printf '| %s | ⏳ Plan | [w](~/.claude/docs/working/20261118/2026-11-18-infra-%s.md) |\n' "$1" "$1" >"$GH/.claude/docs/infra/작업분석-$1.md"
-  printf 'Status: Done\n\n출처: ~/.claude/docs/infra/작업분석-none.md\n출처: ~/.claude/docs/infra/작업분석-%s.md\n\n## Self-Critique\n- ok\n' "$1" >"$GW/2026-11-18-infra-$1.md"
+  printf 'Status: Done\n\n## Self-Critique\n- ok\n' >"$GW/2026-11-18-infra-$1.md"
 }
-g_move_ok() {  # g_move_ok <작업명> → 이동(대상 = 새 문서) · .bak(= 이전 대상) · step · 전파(그 행 ✓ Done) 각 y/n
+g_move_ok() {  # g_move_ok <작업명> → 이동(대상 = 새 문서) · .bak(= 이전 대상) · step 각 y/n
   local d="$GT/20261118/$1" r=""
   grep -q '^Status: Done' "$d/2026-11-18-$1-unified.md" && r+=y || r+=n
   grep -qx 'old' "$d/2026-11-18-$1-unified.md.bak-"* 2>/dev/null && r+=y || r+=n
   [ -f "$d/steps/01-x.md" ] && r+=y || r+=n
-  grep -q '✓ Done' "$GH/.claude/docs/infra/작업분석-$1.md" && r+=y || r+=n
   echo "$r"
 }
 g_move_doc gmove1
@@ -673,9 +671,9 @@ e_json "$GW/2026-11-18-infra-gmove1.md" | g_trace "$TMP/g3a.trace"; g_count "$TM
 mkdir -p "$GH/.claude/docs/gp"{1..30}
 g_move_doc gmove2
 e_json "$GW/2026-11-18-infra-gmove2.md" | g_trace "$TMP/g3b.trace"; g_count "$TMP/g3b.trace"
-check "G3 완료 이동 2회 — 이동·.bak·step·전파 (+0 · +30)" "yyyy yyyy" "$(g_move_ok gmove1) $(g_move_ok gmove2)"
+check "G3 완료 이동 2회 — 이동·.bak·step (+0 · +30)" "yyy yyy" "$(g_move_ok gmove1) $(g_move_ok gmove2)"
 check "G3 문자열 가공 명령(basename·dirname·tr·date·sed·head) 0 — +0 · +30" "0 0" "$g3a_str $G_STR"
-check "G3 완료 이동 — 외부 명령·서브셸 = 기준" "cat:2 grep:4 awk:2 mkdir:3 cp:1 sort:1 mv:3 python3:2 mktemp:1 rm:2 6" "$g3a"
+check "G3 완료 이동 — 외부 명령·서브셸 = 기준" "cat:1 grep:3 awk:2 mkdir:3 cp:1 mv:3 python3:1 rm:1 2" "$g3a"
 check "G3 product 폴더 +30 — 목록이 +0 과 같다(폴더마다 fork 없음)" "$g3a" "$G_LIST $G_S"
 
 # G4 진행 중 working 문서 Edit — Status 없음에서 끝난다(마커 판정 1회 — 사유를 고르려고 다시 읽지 않는다)
@@ -701,7 +699,7 @@ check "G7 자연어 done — 외부 명령·서브셸 = 기준" "cat:1 grep:5 1"
 #   (dirname 3 · date · tr = lifecycle 밖 공용 lib dispatch-utils — 소스 시점 dirname 2 · dispatch_init_if_missing · dispatch_purge_done ·
 #   dispatch_tag_sanitize)
 g_prompt "/taskflow:done" | g_trace "$TMP/g8.trace"; g_count "$TMP/g8.trace"
-check "G8 /taskflow:done — G6 문서 이동 · 외부 명령·서브셸 = 기준" "yes cat:2 grep:7 mkdir:5 sort:1 mv:2 python3:1 awk:4 rm:1 dirname:3 date:1 rmdir:2 tr:1 18" "$(exists "$GT/20261118/gres/2026-11-18-gres-unified.md") $G_LIST $G_S"
+check "G8 /taskflow:done — G6 문서 이동 · 외부 명령·서브셸 = 기준" "yes cat:2 grep:6 mkdir:5 mv:2 python3:1 awk:4 rm:1 dirname:3 date:1 rmdir:2 tr:1 16" "$(exists "$GT/20261118/gres/2026-11-18-gres-unified.md") $G_LIST $G_S"
 
 # ═══ H. working-release.sh(Stop) 세션 해제 ═══════════════════════════
 # Stop hook 은 세션 해제를 lib registry_release_session 에 맡긴다 — 함수의 의미는 F 가 고정하고, 여기서는 hook 이 같은 결과를 내는지와

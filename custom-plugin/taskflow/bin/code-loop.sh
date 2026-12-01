@@ -39,7 +39,7 @@ AGENT_DIR="$CLAUDE_HOME/custom-plugin/taskflow/agents"
 PERM="${CODE_LOOP_PERM:-auto}"
 
 # 스텝별 모델 — 개발자·리뷰어는 에이전트 정의 frontmatter 의 model: 을 그대로 읽는다.
-# 사본을 두면 Agent spawn 과 code-loop 가 다른 모델로 갈라진다. 전환 = /taskflow:models
+# 사본을 두면 Agent spawn 과 code-loop 가 다른 모델로 갈라진다. 전환 = 에이전트 정의의 model: 을 직접 고친다
 agent_model() {
   sed -n '1,/^---$/{/^model:[[:space:]]*/{s///;s/[[:space:]]*$//;p;q;}}' "$AGENT_DIR/$1" 2>/dev/null
 }

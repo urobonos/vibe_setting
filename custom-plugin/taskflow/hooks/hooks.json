@@ -11,12 +11,6 @@
           },
           {
             "type": "command",
-            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/memory-inject.sh\"",
-            "timeout": 5,
-            "statusMessage": "메모리 주입 확인 중..."
-          },
-          {
-            "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/gate-init.sh\"",
             "timeout": 5,
             "statusMessage": "워크플로우 Gate 초기화..."
