@@ -56,7 +56,7 @@ source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "resume-banner" "en
 # ===== 사용자 TODO 원장 =====
 # cwd product 와 무관하게 열린 항목 수를 보인다. 0건이면 출력 없음. SSOT: commands/todo.md
 {
-  TODO_FILE="$HOME/.claude/docs/TODO.md"
+  TODO_FILE="$HOME/.claude/docs/todo/TODO.md"
   if [ -f "$TODO_FILE" ]; then
     OPEN=$(awk '/^## 열림/{f=1;next} /^## /{f=0} f && /^- \[ \]/' "$TODO_FILE")
     N=$(printf '%s' "$OPEN" | grep -c '^- \[ \]')
