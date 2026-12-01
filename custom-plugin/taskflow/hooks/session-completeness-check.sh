@@ -58,7 +58,6 @@ fi
 
 # --- 1. 일일 기록 여부 (코드 Edit/Write 이력 있는 세션만) ---
 if [ -f "$EDIT_FLAG" ] && [ "$IS_NONCODE_ONLY" = false ]; then
-  mkdir -p "$TASKS_DIR" 2>/dev/null
   HISTORY_FILE="$TASKS_DIR/history.md"
   DAILY_FILE="$TASKS_DIR/${TODAY}/summary.md"
 
