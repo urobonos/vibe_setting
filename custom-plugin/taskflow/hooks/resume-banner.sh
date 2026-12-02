@@ -62,7 +62,8 @@ source "$HARNESS_LIB/log-helper.sh" 2>/dev/null && log_event "resume-banner" "en
     N=$(printf '%s' "$OPEN" | grep -c '^- \[ \]')
     if [ "${N:-0}" -gt 0 ]; then
       echo "[사용자 TODO — 열림 ${N}건] → /taskflow:todo"
-      printf '%s\n' "$OPEN" | head -5 | sed 's/^- \[ \] /  • /' | LC_ALL=C.UTF-8 awk '{ if (length($0) > 110) print substr($0, 1, 110) "…"; else print }'
+      # 날짜 3칸(등록 · 시작 · 마감) 중 `-` 칸은 배너 폭을 먹지 않게 줄인다 — 형식 SSOT = commands/todo.md
+      printf '%s\n' "$OPEN" | head -5 | sed -e 's/^- \[ \] /  • /' -e 's/^\(  • \)등록 /\1/' -e 's/ · 시작 - · / · /' -e 's/ · 마감 - · / · /' | LC_ALL=C.UTF-8 awk '{ if (length($0) > 110) print substr($0, 1, 110) "…"; else print }'
       [ "$N" -gt 5 ] && echo "  … 외 $((N-5))건"
     fi
   fi
